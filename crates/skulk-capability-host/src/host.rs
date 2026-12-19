@@ -174,6 +174,20 @@ impl InProcessCapabilityHost {
         *self.stream_transport.write().await = Some(StreamTransport { publish, hub });
     }
 
+    /// Release all registered handlers, active streams, and attached transports.
+    /// Useful for language bindings (N-API / PyO3) to drop callback handles cleanly on shutdown.
+    pub async fn clear(&self) {
+        let mut active = self.active_streams.lock().await;
+        for (_, stream) in active.drain() {
+            stream.task.abort();
+        }
+        drop(active);
+        self.unary.write().await.clear();
+        self.streams.write().await.clear();
+        self.handled_ids.write().await.clear();
+        *self.stream_transport.write().await = None;
+    }
+
     /// Register one unary capability descriptor + handler, compiling schemas eagerly via `skulk-capability-kernel`.
     pub async fn register(
         &self,

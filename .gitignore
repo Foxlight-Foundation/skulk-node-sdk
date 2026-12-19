@@ -6,3 +6,8 @@
 node_modules
 dist
 *.log
+*.node
+*.so
+*.dylib
+*.pyd
+__pycache__

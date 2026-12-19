@@ -1,0 +1,32 @@
+[package]
+name = "skulk-node-napi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Node.js N-API native binding for @foxlight/skulk-node-sdk"
+
+[lib]
+name = "skulk_node_napi"
+crate-type = ["cdylib"]
+
+[lints.rust]
+# napi-rs generates FFI registration glue inside proc-macros; authored unsafe remains denied.
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
+
+[dependencies]
+async-trait.workspace = true
+napi = { version = "=3.16.2", default-features = false, features = ["napi8", "tokio_rt", "async", "serde-json"] }
+napi-derive = "=3.6.12"
+serde.workspace = true
+serde_json.workspace = true
+skulk-capability-host = { path = "../../crates/skulk-capability-host" }
+skulk-fabric-core = { path = "../../crates/skulk-fabric-core" }
+tokio.workspace = true
+
+[build-dependencies]
+napi-build = "=2.6.0"

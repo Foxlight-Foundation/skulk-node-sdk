@@ -265,12 +265,14 @@ impl FabricNode {
             .map_err(|e| format!("failed to send telemetry subscribe: {e}"))?;
         let _ = sub_rx.await;
 
+        let listen_addrs = zenoh.listen_addresses().await;
+        let scouting = zenoh.scouting_address().map(ToOwned::to_owned);
         info!(
             node_id = %node_id,
             rpc_key = %rpc_key,
             data_key = %data_key,
-            zenoh_listen = ?zenoh.listen_addresses().await,
-            scouting = ?zenoh.scouting_address(),
+            zenoh_listen = ?listen_addrs,
+            scouting = ?scouting,
             "skulk capability node started (participation=capability, api_available=false)"
         );
 

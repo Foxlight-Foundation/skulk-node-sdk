@@ -1,0 +1,21 @@
+{
+  "name": "@foxlight/skulk-node-sdk",
+  "version": "0.1.0",
+  "description": "Embeddable Skulk Capability & App Node SDK for Node.js and TypeScript (N-API + dev sidecar)",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "skulk_node_napi.node",
+    "README.md"
+  ]
+}
