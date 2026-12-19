@@ -16,10 +16,8 @@ license = "MIT"
 repository = "https://github.com/Foxlight-Foundation/skulk-node-sdk"
 
 [workspace.dependencies]
-# Local sibling checkouts during active Milestone 2 development.
-# Switch to pinned git revisions or registry versions for release tagging.
-networking = { path = "../Skulk/rust/networking" }
-skulk-capability-kernel = { path = "../skulk-capability-sdk/kernel" }
+networking = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "15cd2751abb3b58f992ffeff8ac8eae9b966c78e" }
+skulk-capability-kernel = { git = "https://github.com/Foxlight-Foundation/skulk-capability-sdk.git", rev = "babecd499ad48d7b6b859f8f0ef2a5677b172595" }
 
 async-trait = "0.1"
 axum = "0.8"
@@ -54,5 +52,5 @@ unsafe_code = "forbid"
 all = "warn"
 
 [patch.crates-io]
-libp2p-gossipsub = { path = "../Skulk/rust/vendor/libp2p-gossipsub" }
-zenoh-link-tls = { path = "../Skulk/rust/vendor/zenoh-link-tls" }
+libp2p-gossipsub = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "15cd2751abb3b58f992ffeff8ac8eae9b966c78e" }
+zenoh-link-tls = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "15cd2751abb3b58f992ffeff8ac8eae9b966c78e" }

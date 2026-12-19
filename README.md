@@ -20,6 +20,7 @@ Ultra-lightweight Rust SDK, standalone daemon (`skulk-capnode`), and native Node
 | `crates/skulk-capnode` | Standalone static CLI daemon with `--echo-demo`, `--openai-proxy`, `--dev-sidecar`, `--app-id`, and `--plugin-startup` |
 | `bindings/node` | `@foxlight/skulk-node-sdk` — Node.js / TypeScript N-API binding (`embedded` & `sidecar` modes) |
 | `bindings/python` | `skulk-node-sdk` — thin Python PyO3 wheel (`embedded` & `sidecar` modes, zero MLX/Torch/FastAPI deps) |
+| `examples/node-app-server` | Zero-dependency runnable Node.js App Server hosting a web UI, capability, and cluster OpenAI proxy |
 
 ## Quickstarts
 
