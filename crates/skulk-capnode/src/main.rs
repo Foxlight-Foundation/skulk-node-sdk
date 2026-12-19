@@ -7,6 +7,7 @@
 //! - `--dev-sidecar`: loopback dev control API so hot-reloading Node/Python App
 //!   Servers share one stable libp2p PeerId without flapping the mesh.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,11 +18,15 @@ use axum::{Json, Router};
 use clap::Parser;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use skulk_capability_host::{CapabilityHandler, InProcessCapabilityHost};
+use skulk_capability_host::{
+    CapabilityHandler, CompositeCapabilityHost, InProcessCapabilityHost,
+};
+#[cfg(unix)]
+use skulk_capability_host::SupervisedCapabilityHost;
 use skulk_fabric_core::{
     CapabilityCall, CapabilityDescriptor, CapabilityNodeAction, CapabilityNodeSummary,
-    CapabilityNodeSurface, DirectLanTransport, FabricNode, NodeConfig, NodeHooks, PskTrustProvider,
-    ScopedCallerContext,
+    CapabilityNodeSurface, CapabilityRpcBackend, DirectLanTransport, FabricNode, NodeConfig,
+    NodeHooks, PskTrustProvider, ScopedCallerContext,
 };
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -100,6 +105,31 @@ struct Cli {
     /// Optional App Node web surface path.
     #[arg(long, default_value = "/")]
     app_surface_path: String,
+
+    /// Attach an out-of-process `skulk.transport/1` plugin from a startup bundle JSON file (repeatable).
+    #[arg(long = "plugin-startup")]
+    plugin_startups: Vec<PathBuf>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct PluginDescriptorEntry {
+    descriptor: CapabilityDescriptor,
+    native_descriptor_revision: String,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct PluginStartupBundle {
+    startup: Value,
+    descriptors: Vec<PluginDescriptorEntry>,
+    #[serde(default = "default_connect_timeout")]
+    connect_timeout_seconds: f64,
+}
+
+#[cfg(unix)]
+fn default_connect_timeout() -> f64 {
+    10.0
 }
 
 struct DemoEchoHandler;
@@ -213,9 +243,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli = Cli::parse();
 
-    let host = Arc::new(InProcessCapabilityHost::default());
+    let in_process = Arc::new(InProcessCapabilityHost::default());
     if cli.echo_demo {
-        let rev = host
+        let rev = in_process
             .register(
                 CapabilityDescriptor {
                     id: "echo".into(),
@@ -247,6 +277,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         info!(capability = "echo@1.0.0", revision = %rev, "registered built-in demo capability");
     }
+
+    let mut backends: Vec<Arc<dyn CapabilityRpcBackend>> = vec![Arc::clone(&in_process) as Arc<dyn CapabilityRpcBackend>];
+
+    #[cfg(unix)]
+    let mut supervised_hosts: Vec<Arc<SupervisedCapabilityHost>> = Vec::new();
+    #[cfg(unix)]
+    for path in &cli.plugin_startups {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read --plugin-startup {}: {e}", path.display()))?;
+        let bundle: PluginStartupBundle = serde_json::from_str(&raw)
+            .map_err(|e| format!("invalid --plugin-startup JSON {}: {e}", path.display()))?;
+        let startup_json = serde_json::to_string(&bundle.startup)?;
+        let startup_record =
+            skulk_capability_kernel::managed::Record::from_json("startup", &startup_json)
+                .map_err(|e| format!("invalid skulk.managed/1 startup in {}: {e}", path.display()))?;
+        let pairs: Vec<(CapabilityDescriptor, String)> = bundle
+            .descriptors
+            .into_iter()
+            .map(|entry| (entry.descriptor, entry.native_descriptor_revision))
+            .collect();
+        let hosted_count = pairs.len();
+        let supervised = Arc::new(
+            SupervisedCapabilityHost::connect(
+                &startup_record,
+                bundle.connect_timeout_seconds,
+                pairs,
+            )
+            .await
+            .map_err(|e| format!("failed to attach plugin {}: {e}", path.display()))?,
+        );
+        info!(
+            plugin_startup = %path.display(),
+            capabilities = hosted_count,
+            "attached out-of-process skulk.transport/1 plugin"
+        );
+        backends.push(Arc::clone(&supervised) as Arc<dyn CapabilityRpcBackend>);
+        supervised_hosts.push(supervised);
+    }
+    #[cfg(not(unix))]
+    if !cli.plugin_startups.is_empty() {
+        return Err("--plugin-startup over Unix domain sockets requires a Unix host".into());
+    }
+
+    let composite_host = Arc::new(CompositeCapabilityHost::new(backends));
 
     let mut capability_nodes = Vec::new();
     if let (Some(app_id), Some(host_str), Some(port)) =
@@ -300,7 +374,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             telemetry_interval: Duration::from_secs(5),
             capability_nodes,
             api_endpoints: cli.api_endpoints,
-            backend: Arc::clone(&host) as Arc<dyn skulk_fabric_core::CapabilityRpcBackend>,
+            backend: Arc::clone(&composite_host) as Arc<dyn CapabilityRpcBackend>,
             hooks,
             ..NodeConfig::default()
         })
@@ -308,7 +382,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("failed to start skulk-capnode: {e}"))?,
     );
 
-    host.attach_stream_transport(node.provider_data_publisher(), node.stream_hub())
+    in_process
+        .attach_stream_transport(node.provider_data_publisher(), node.stream_hub())
         .await;
 
     let openai_proxy = if cli.openai_proxy {
@@ -357,6 +432,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(proxy) = openai_proxy {
         proxy.shutdown();
+    }
+    #[cfg(unix)]
+    for supervised in supervised_hosts {
+        if let Err(err) = supervised.shutdown_child().await {
+            warn!(error = %err, "failed to cleanly shut down supervised plugin");
+        }
     }
     if let Ok(owned) = Arc::try_unwrap(node) {
         owned.shutdown().await;

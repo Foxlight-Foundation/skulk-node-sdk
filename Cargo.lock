@@ -5507,6 +5507,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skulk-capability-host",
+ "skulk-capability-kernel",
  "skulk-fabric-core",
  "tokio",
  "tracing",
