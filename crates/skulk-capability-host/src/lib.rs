@@ -2,4 +2,7 @@
 
 pub mod host;
 
-pub use host::{CapabilityHandler, HostError, InProcessCapabilityHost};
+pub use host::{
+    CapabilityHandler, HostError, InProcessCapabilityHost, StreamCapabilityHandler,
+    StreamResponder,
+};

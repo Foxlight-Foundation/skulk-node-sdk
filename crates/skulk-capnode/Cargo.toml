@@ -12,7 +12,9 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+axum.workspace = true
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 skulk-capability-host = { path = "../skulk-capability-host" }
 skulk-fabric-core = { path = "../skulk-fabric-core" }

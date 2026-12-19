@@ -1,6 +1,6 @@
 //! Thin Rust `FabricNode` runtime connecting libp2p + mutual-TLS Zenoh to a Skulk cluster.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -15,18 +15,27 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::hooks::NodeHooks;
+use crate::inference::{InferenceClient, LocalOpenAiProxy};
 use crate::rpc::{CapabilityRpcBackend, EmptyCapabilityBackend, PendingRpcMap, RpcDispatcher};
+use crate::stream::{
+    CapabilityStreamFrame, CapabilityStreamInput, ProviderStreamHub, ProviderStreamPacket,
+    StreamDirection, StreamPublishFn, decode_provider_stream_packet, encode_provider_stream_packet,
+};
 use crate::wire::{
     CapabilityCall, CapabilityDescriptor, CapabilityNodeSummary, CapabilityResult,
-    NodeCapabilitiesPayload, NodeCapabilityNodesPayload, NodeHeartbeatPayload, NodeResources,
-    NodeTelemetryEnvelope, PROVIDER_RPC_ZENOH, ProviderRpcKind, ProviderRpcPacket, ProviderRpcVerb,
-    ScopedCallerContext, TaggedNodeCapabilities, TaggedNodeCapabilityNodes, TaggedNodeHeartbeat,
-    WireError, decode_provider_rpc_packet, encode_provider_rpc_packet,
+    CapabilityStreamCancel, NodeCapabilitiesPayload, NodeCapabilityNodesPayload,
+    NodeHeartbeatPayload, NodeResources, NodeTelemetryEnvelope, PROVIDER_RPC_ZENOH,
+    ProviderRpcKind, ProviderRpcPacket, ProviderRpcVerb, ScopedCallerContext,
+    TaggedNodeCapabilities, TaggedNodeCapabilityNodes, TaggedNodeHeartbeat, WireError,
+    decode_provider_rpc_packet, encode_provider_rpc_packet,
 };
 
 const TELEMETRY_TOPIC: &str = "telemetry";
 const PROVIDER_RPC_TOPIC: &str = "provider_rpc";
+const PROVIDER_DATA_TOPIC: &str = "provider_data";
+const DEFAULT_SKULK_API_PORT: u16 = 52415;
 const MAX_CONCURRENT_INBOUND_RPCS: usize = 64;
+const DEFAULT_STREAM_QUEUE_CAPACITY: usize = 64;
 
 /// Observed live state of one peer discovered via Skulk `telemetry`.
 #[derive(Debug, Clone, Default)]
@@ -34,6 +43,7 @@ pub struct PeerInfo {
     pub node_id: String,
     pub resources: Option<NodeResources>,
     pub capabilities: Vec<String>,
+    pub remote_ip: Option<String>,
 }
 
 impl PeerInfo {
@@ -45,6 +55,45 @@ impl PeerInfo {
                     .iter()
                     .any(|c| c == PROVIDER_RPC_ZENOH)
         })
+    }
+
+    /// Best-effort Skulk HTTP API URL for this peer when `api_available == true`.
+    pub fn api_base_url(&self) -> Option<String> {
+        let api_ok = self.resources.as_ref().is_some_and(|r| r.api_available);
+        if !api_ok {
+            return None;
+        }
+        let ip = self.remote_ip.as_deref()?;
+        if ip.contains(':') {
+            Some(format!("http://[{ip}]:{DEFAULT_SKULK_API_PORT}"))
+        } else {
+            Some(format!("http://{ip}:{DEFAULT_SKULK_API_PORT}"))
+        }
+    }
+}
+
+type StreamCancelFn =
+    Arc<dyn Fn() -> futures::future::BoxFuture<'static, Result<(), String>> + Send + Sync>;
+
+/// Active caller-side streaming session returned by [`FabricNode::stream_capability`].
+pub struct CapabilityStreamSession {
+    /// Typed admission result from `stream_open`.
+    pub open_result: CapabilityResult,
+    /// Ordered frames emitted by the provider on `PROVIDER_DATA`.
+    pub frames: mpsc::Receiver<CapabilityStreamFrame>,
+    /// Input sink present for `client_streaming` and `bidirectional` capabilities.
+    pub input: Option<CapabilityStreamInput>,
+    cancel_fn: Option<StreamCancelFn>,
+}
+
+impl CapabilityStreamSession {
+    /// Cancel this stream idempotently via `PROVIDER_RPC` `stream_cancel`.
+    pub async fn cancel(&self) -> Result<(), String> {
+        if let Some(ref f) = self.cancel_fn {
+            (f)().await
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -58,8 +107,13 @@ pub struct NodeConfig {
     pub telemetry_interval: Duration,
     /// Optional App Node / Capability Node summaries advertised to the Skulk Dashboard.
     pub capability_nodes: Vec<CapabilityNodeSummary>,
+    /// Optional explicit Skulk HTTP API base URLs (e.g. `http://127.0.0.1:52415`) used
+    /// ahead of telemetry-discovered API peers for inference calls / OpenAI proxy.
+    pub api_endpoints: Vec<String>,
     /// Backend serving inbound `PROVIDER_RPC` calls (defaults to empty pure-client backend).
     pub backend: Arc<dyn CapabilityRpcBackend>,
+    /// Optional shared [`ProviderStreamHub`] (created automatically if `None`).
+    pub stream_hub: Option<Arc<ProviderStreamHub>>,
     /// Open-core extension hooks (trust, transport, policy).
     pub hooks: NodeHooks,
 }
@@ -71,7 +125,9 @@ impl Default for NodeConfig {
             listen_port: 0,
             telemetry_interval: Duration::from_secs(5),
             capability_nodes: Vec::new(),
+            api_endpoints: Vec::new(),
             backend: Arc::new(EmptyCapabilityBackend),
+            stream_hub: None,
             hooks: NodeHooks::default(),
         }
     }
@@ -83,7 +139,10 @@ pub struct FabricNode {
     to_swarm: mpsc::Sender<ToSwarm>,
     zenoh: Arc<ZenohSession>,
     pending_rpcs: Arc<PendingRpcMap>,
+    stream_hub: Arc<ProviderStreamHub>,
     peers: Arc<RwLock<HashMap<String, PeerInfo>>>,
+    discovered_api_urls: Arc<std::sync::RwLock<Vec<String>>>,
+    explicit_api_endpoints: Vec<String>,
     connected_peers: Arc<AtomicUsize>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -120,13 +179,22 @@ impl FabricNode {
         );
 
         let rpc_key = format!("{PROVIDER_RPC_TOPIC}/{node_id}");
+        let data_key = format!("{PROVIDER_DATA_TOPIC}/{node_id}");
         zenoh
             .subscribe(&rpc_key)
             .await
             .map_err(|e| format!("failed to subscribe to {rpc_key}: {e}"))?;
+        zenoh
+            .subscribe(&data_key)
+            .await
+            .map_err(|e| format!("failed to subscribe to {data_key}: {e}"))?;
 
         let peers = Arc::new(RwLock::new(HashMap::new()));
+        let discovered_api_urls = Arc::new(std::sync::RwLock::new(Vec::new()));
         let pending_rpcs = Arc::new(PendingRpcMap::new());
+        let stream_hub = config
+            .stream_hub
+            .unwrap_or_else(|| Arc::new(ProviderStreamHub::new()));
         let dispatcher = Arc::new(RpcDispatcher::new(
             node_id.clone(),
             Arc::clone(&config.backend),
@@ -135,15 +203,15 @@ impl FabricNode {
 
         let mut tasks = Vec::new();
 
-        // Task 1: Drive libp2p swarm events BEFORE awaiting ToSwarm::Subscribe,
-        // otherwise the subscribe request waits on an unpolled swarm stream.
+        // Task 1: Drive libp2p swarm events BEFORE awaiting ToSwarm::Subscribe.
         {
             let peers_ref = Arc::clone(&peers);
+            let api_urls_ref = Arc::clone(&discovered_api_urls);
             let connected_ref = Arc::clone(&connected_peers);
             let local_id = node_id.clone();
             tasks.push(tokio::spawn(async move {
                 let mut stream = swarm_stream;
-                let mut live_peers = std::collections::HashSet::new();
+                let mut live_peers = HashSet::new();
                 while let Some(event) = stream.next().await {
                     match event {
                         FromSwarm::Discovered {
@@ -153,18 +221,32 @@ impl FabricNode {
                         } => {
                             live_peers.insert(peer_id);
                             connected_ref.store(live_peers.len(), Ordering::Release);
+                            let id = peer_id.to_string();
+                            {
+                                let mut guard = peers_ref.write().await;
+                                let entry = guard.entry(id.clone()).or_insert_with(|| PeerInfo {
+                                    node_id: id,
+                                    ..PeerInfo::default()
+                                });
+                                entry.remote_ip = Some(remote_ip.clone());
+                                refresh_api_urls(&guard, &api_urls_ref);
+                            }
                             debug!(%peer_id, %remote_ip, remote_tcp_port, "peer discovered");
                         }
                         FromSwarm::Expired { peer_id } => {
                             live_peers.remove(&peer_id);
                             connected_ref.store(live_peers.len(), Ordering::Release);
                             let id = peer_id.to_string();
-                            peers_ref.write().await.remove(&id);
+                            {
+                                let mut guard = peers_ref.write().await;
+                                guard.remove(&id);
+                                refresh_api_urls(&guard, &api_urls_ref);
+                            }
                             debug!(%peer_id, "peer expired");
                         }
                         FromSwarm::Message { topic, data, .. } => {
                             if topic == TELEMETRY_TOPIC {
-                                fold_telemetry(&local_id, &data, &peers_ref).await;
+                                fold_telemetry(&local_id, &data, &peers_ref, &api_urls_ref).await;
                             }
                         }
                     }
@@ -186,20 +268,35 @@ impl FabricNode {
         info!(
             node_id = %node_id,
             rpc_key = %rpc_key,
+            data_key = %data_key,
             zenoh_listen = ?zenoh.listen_addresses().await,
             scouting = ?zenoh.scouting_address(),
             "skulk capability node started (participation=capability, api_available=false)"
         );
 
-        // Task 2: Drive inbound Zenoh PROVIDER_RPC requests & response correlation.
+        // Task 2: Drive inbound Zenoh PROVIDER_RPC + PROVIDER_DATA traffic.
         {
             let zenoh_ref = Arc::clone(&zenoh);
             let dispatcher_ref = Arc::clone(&dispatcher);
             let pending_ref = Arc::clone(&pending_rpcs);
+            let hub_ref = Arc::clone(&stream_hub);
             let local_id = node_id.clone();
             let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_INBOUND_RPCS));
             tasks.push(tokio::spawn(async move {
-                while let Some((_key, bytes)) = zenoh_ref.recv().await {
+                while let Some((key, bytes)) = zenoh_ref.recv().await {
+                    if key.contains(PROVIDER_DATA_TOPIC) {
+                        match decode_provider_stream_packet(&bytes) {
+                            Ok(pkt) if pkt.owner_node == local_id => {
+                                hub_ref.deliver(pkt.frame).await;
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                debug!(error = %err, "ignoring malformed PROVIDER_DATA packet");
+                            }
+                        }
+                        continue;
+                    }
+
                     let packet = match decode_provider_rpc_packet(&bytes) {
                         Ok(pkt) => pkt,
                         Err(err) => {
@@ -299,7 +396,10 @@ impl FabricNode {
             to_swarm,
             zenoh,
             pending_rpcs,
+            stream_hub,
             peers,
+            discovered_api_urls,
+            explicit_api_endpoints: config.api_endpoints,
             connected_peers,
             tasks,
         })
@@ -328,6 +428,36 @@ impl FabricNode {
     /// Snapshot of all peers observed via cluster telemetry.
     pub async fn peers(&self) -> Vec<PeerInfo> {
         self.peers.read().await.values().cloned().collect()
+    }
+
+    /// Access the node's shared [`ProviderStreamHub`] (for stream handlers).
+    pub fn stream_hub(&self) -> Arc<ProviderStreamHub> {
+        Arc::clone(&self.stream_hub)
+    }
+
+    /// Return a publish callback targeting `PROVIDER_DATA` over Zenoh mTLS.
+    pub fn provider_data_publisher(&self) -> StreamPublishFn {
+        let zenoh = Arc::clone(&self.zenoh);
+        Arc::new(move |pkt: ProviderStreamPacket| {
+            let z = Arc::clone(&zenoh);
+            Box::pin(async move {
+                let key = format!("{PROVIDER_DATA_TOPIC}/{}", pkt.owner_node);
+                let wire = encode_provider_stream_packet(&pkt).map_err(|e| e.to_string())?;
+                z.publish(&key, wire).await.map_err(|e| e.to_string())
+            })
+        })
+    }
+
+    /// Build a native [`InferenceClient`] backed by live cluster API discovery.
+    pub fn inference(&self) -> InferenceClient {
+        let urls = Arc::clone(&self.discovered_api_urls);
+        let resolver = Arc::new(move || urls.read().map(|g| g.clone()).unwrap_or_default());
+        InferenceClient::new(resolver, self.explicit_api_endpoints.clone())
+    }
+
+    /// Start the opt-in loopback OpenAI-compatible HTTP proxy (`port = 0` picks an ephemeral port).
+    pub async fn start_local_openai_proxy(&self, port: u16) -> Result<LocalOpenAiProxy, String> {
+        LocalOpenAiProxy::start(self.inference(), port).await
     }
 
     /// Fetch a remote peer's capability descriptors over unicast Zenoh `PROVIDER_RPC`
@@ -361,7 +491,156 @@ impl FabricNode {
         timeout: Duration,
         caller_context: Option<ScopedCallerContext>,
     ) -> CapabilityResult {
+        self.send_call_verb(
+            ProviderRpcVerb::Call,
+            target_node,
+            uuid::Uuid::new_v4().to_string(),
+            capability_id,
+            version,
+            descriptor_revision,
+            payload,
+            timeout,
+            caller_context,
+        )
+        .await
+    }
+
+    /// Open a streaming capability (`server_streaming`, `client_streaming`, or `bidirectional`)
+    /// over `PROVIDER_RPC` (`stream_open`) and receive frames over `PROVIDER_DATA`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_capability(
+        &self,
+        target_node: &str,
+        capability_id: &str,
+        version: &str,
+        descriptor_revision: &str,
+        payload: Map<String, Value>,
+        timeout: Duration,
+        caller_context: Option<ScopedCallerContext>,
+    ) -> CapabilityStreamSession {
         let call_id = uuid::Uuid::new_v4().to_string();
+        let frames_rx = self
+            .stream_hub
+            .register(
+                call_id.clone(),
+                StreamDirection::ProviderToCaller,
+                DEFAULT_STREAM_QUEUE_CAPACITY,
+            )
+            .await;
+
+        let open_result = self
+            .send_call_verb(
+                ProviderRpcVerb::StreamOpen,
+                target_node,
+                call_id.clone(),
+                capability_id,
+                version,
+                descriptor_revision,
+                payload,
+                timeout,
+                caller_context,
+            )
+            .await;
+
+        if !open_result.ok {
+            self.stream_hub
+                .unregister(&call_id, StreamDirection::ProviderToCaller)
+                .await;
+            return CapabilityStreamSession {
+                open_result,
+                frames: frames_rx,
+                input: None,
+                cancel_fn: None,
+            };
+        }
+
+        let io_mode = open_result
+            .result
+            .as_ref()
+            .and_then(|m| m.get("io_mode"))
+            .and_then(Value::as_str)
+            .unwrap_or("server_streaming");
+
+        let input = if io_mode == "client_streaming" || io_mode == "bidirectional" {
+            Some(CapabilityStreamInput::new(
+                call_id.clone(),
+                target_node.to_string(),
+                self.provider_data_publisher(),
+            ))
+        } else {
+            None
+        };
+
+        let zenoh_cancel = Arc::clone(&self.zenoh);
+        let pending_cancel = Arc::clone(&self.pending_rpcs);
+        let caller_id = self.node_id.clone();
+        let target_id = target_node.to_string();
+        let cid = call_id.clone();
+        let cancel_fn = Arc::new(move || {
+            let z = Arc::clone(&zenoh_cancel);
+            let pending = Arc::clone(&pending_cancel);
+            let caller = caller_id.clone();
+            let target = target_id.clone();
+            let call_id_c = cid.clone();
+            Box::pin(async move {
+                let req = CapabilityStreamCancel {
+                    call_id: call_id_c,
+                    caller_node: caller.clone(),
+                    target_node: target.clone(),
+                    message: None,
+                };
+                let req_map = match serde_json::to_value(req) {
+                    Ok(Value::Object(m)) => m,
+                    _ => return Err("failed to serialize stream_cancel".into()),
+                };
+                let (rpc_id, rx) = pending
+                    .register(target.clone(), ProviderRpcVerb::StreamCancel)
+                    .await;
+                let pkt = ProviderRpcPacket {
+                    target_node: target.clone(),
+                    source_node: caller,
+                    rpc_id: rpc_id.clone(),
+                    kind: ProviderRpcKind::Request,
+                    verb: ProviderRpcVerb::StreamCancel,
+                    payload: req_map,
+                };
+                let wire = encode_provider_rpc_packet(&pkt).map_err(|e| e.to_string())?;
+                let key = format!("{PROVIDER_RPC_TOPIC}/{target}");
+                if let Err(err) = z.publish(&key, wire).await {
+                    pending.cancel(&rpc_id).await;
+                    return Err(err.to_string());
+                }
+                match tokio::time::timeout(Duration::from_secs(2), rx).await {
+                    Ok(Ok(_)) => Ok(()),
+                    _ => {
+                        pending.cancel(&rpc_id).await;
+                        Err("stream cancellation timed out".into())
+                    }
+                }
+            }) as futures::future::BoxFuture<'static, Result<(), String>>
+        });
+
+        CapabilityStreamSession {
+            open_result,
+            frames: frames_rx,
+            input,
+            cancel_fn: Some(cancel_fn),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_call_verb(
+        &self,
+        verb: ProviderRpcVerb,
+        target_node: &str,
+        call_id: String,
+        capability_id: &str,
+        version: &str,
+        descriptor_revision: &str,
+        payload: Map<String, Value>,
+        timeout: Duration,
+        caller_context: Option<ScopedCallerContext>,
+    ) -> CapabilityResult {
         let call = CapabilityCall {
             call_id: call_id.clone(),
             capability_id: capability_id.to_string(),
@@ -386,14 +665,14 @@ impl FabricNode {
 
         let (rpc_id, rx) = self
             .pending_rpcs
-            .register(target_node.to_string(), ProviderRpcVerb::Call)
+            .register(target_node.to_string(), verb)
             .await;
         let req = ProviderRpcPacket {
             target_node: target_node.to_string(),
             source_node: self.node_id.clone(),
             rpc_id: rpc_id.clone(),
             kind: ProviderRpcKind::Request,
-            verb: ProviderRpcVerb::Call,
+            verb,
             payload: call_map,
         };
         let key = format!("{PROVIDER_RPC_TOPIC}/{target_node}");
@@ -411,16 +690,16 @@ impl FabricNode {
 
         let wait_budget = timeout + Duration::from_secs(5);
         match tokio::time::timeout(wait_budget, rx).await {
-            Ok(Ok(reply)) => serde_json::from_value::<CapabilityResult>(Value::Object(
-                reply.payload,
-            ))
-            .unwrap_or_else(|err| {
-                CapabilityResult::err(
-                    call_id,
-                    "unreachable",
-                    format!("invalid capability result from {target_node}: {err}"),
-                )
-            }),
+            Ok(Ok(reply)) => {
+                serde_json::from_value::<CapabilityResult>(Value::Object(reply.payload))
+                    .unwrap_or_else(|err| {
+                        CapabilityResult::err(
+                            call_id,
+                            "unreachable",
+                            format!("invalid capability result from {target_node}: {err}"),
+                        )
+                    })
+            }
             Ok(Err(_)) => {
                 self.pending_rpcs.cancel(&rpc_id).await;
                 CapabilityResult::err(call_id, "unreachable", "RPC channel closed")
@@ -438,6 +717,21 @@ impl FabricNode {
         for task in self.tasks {
             task.abort();
         }
+    }
+}
+
+fn refresh_api_urls(
+    peers: &HashMap<String, PeerInfo>,
+    out: &Arc<std::sync::RwLock<Vec<String>>>,
+) {
+    let mut urls: Vec<String> = peers
+        .values()
+        .filter_map(PeerInfo::api_base_url)
+        .collect();
+    urls.sort();
+    urls.dedup();
+    if let Ok(mut guard) = out.write() {
+        *guard = urls;
     }
 }
 
@@ -471,6 +765,7 @@ async fn fold_telemetry(
     local_node_id: &str,
     raw: &[u8],
     peers: &Arc<RwLock<HashMap<String, PeerInfo>>>,
+    api_urls: &Arc<std::sync::RwLock<Vec<String>>>,
 ) {
     let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(raw) else {
         return;
@@ -503,5 +798,6 @@ async fn fold_telemetry(
         && let Ok(resources) = serde_json::from_value::<NodeResources>(info.clone())
     {
         entry.resources = Some(resources);
+        refresh_api_urls(&guard, api_urls);
     }
 }

@@ -12,10 +12,14 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
 futures.workspace = true
 hex.workspace = true
+http-body-util.workspace = true
 libp2p.workspace = true
 networking.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
