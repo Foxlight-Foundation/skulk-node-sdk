@@ -5,6 +5,7 @@ members = [
     "crates/skulk-capability-host",
     "crates/skulk-capnode",
     "bindings/node",
+    "bindings/python",
 ]
 
 [workspace.package]

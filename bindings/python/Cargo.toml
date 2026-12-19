@@ -1,0 +1,29 @@
+[package]
+name = "skulk-node-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Thin Python PyO3 binding for skulk-node-sdk (zero MLX/Torch/FastAPI deps)"
+
+[lib]
+name = "_skulk_node_sdk"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+pyo3 = { version = "=0.29.3", features = ["abi3-py313"] }
+pyo3-async-runtimes = { version = "=0.29.0", features = ["tokio-runtime"] }
+serde.workspace = true
+serde_json.workspace = true
+skulk-capability-host = { path = "../../crates/skulk-capability-host" }
+skulk-fabric-core = { path = "../../crates/skulk-fabric-core" }
+tokio.workspace = true
