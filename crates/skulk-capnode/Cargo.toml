@@ -1,0 +1,21 @@
+[package]
+name = "skulk-capnode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone ultra-lightweight Skulk Capability & App Node daemon"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+skulk-capability-host = { path = "../skulk-capability-host" }
+skulk-fabric-core = { path = "../skulk-fabric-core" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

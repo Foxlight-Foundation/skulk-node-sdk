@@ -1,0 +1,20 @@
+[package]
+name = "skulk-capability-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified CapabilityHost executing in-process handlers with skulk-capability-kernel schema validation"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+serde_json.workspace = true
+skulk-capability-kernel.workspace = true
+skulk-fabric-core = { path = "../skulk-fabric-core" }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
