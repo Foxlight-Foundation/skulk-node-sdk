@@ -12,11 +12,156 @@ import asyncio
 import inspect
 import json
 import urllib.request
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, AsyncIterator, Awaitable, Callable, Literal
 
-__all__ = ["SkulkNode"]
+__all__ = ["CapabilityStream", "CapabilityStreamContext", "SkulkNode"]
 
 CapabilityHandlerFn = Callable[[dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]]
+StreamHandlerFn = Callable[
+    ["CapabilityStreamContext"],
+    dict[str, Any] | None | Awaitable[dict[str, Any] | None],
+]
+
+
+def _decode_frame(raw: tuple[str, bytes | None] | None) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    meta_json, media_bytes = raw
+    meta = json.loads(meta_json)
+    media = None
+    media_meta = meta.get("media_meta")
+    if media_meta is not None:
+        if media_meta.get("kind") == "inline":
+            media = {
+                "kind": "inline",
+                "media_type": media_meta["media_type"],
+                "data": media_bytes if media_bytes is not None else b"",
+                "codec": media_meta.get("codec"),
+                "sample_rate": media_meta.get("sample_rate"),
+                "channels": media_meta.get("channels"),
+                "timestamp_seconds": media_meta.get("timestamp_seconds"),
+                "duration_seconds": media_meta.get("duration_seconds"),
+            }
+        else:
+            media = media_meta
+    return {
+        "call_id": meta["call_id"],
+        "direction": meta["direction"],
+        "sequence": meta["sequence"],
+        "kind": meta["kind"],
+        "synthetic": bool(meta.get("synthetic", False)),
+        "payload": meta.get("payload"),
+        "media": media,
+        "error": meta.get("error"),
+    }
+
+
+def _encode_chunk(
+    payload: dict[str, Any] | None = None,
+    media: dict[str, Any] | None = None,
+) -> tuple[str | None, str | None, bytes | None]:
+    payload_json = json.dumps(payload) if payload is not None else None
+    media_meta_json: str | None = None
+    media_bytes: bytes | None = None
+    if media is not None:
+        if "data" in media and media["data"] is not None:
+            raw_data = media["data"]
+            media_bytes = raw_data if isinstance(raw_data, bytes) else bytes(raw_data)
+            media_meta_json = json.dumps(
+                {
+                    "media_type": media.get("media_type") or media.get("mediaType"),
+                    "codec": media.get("codec"),
+                    "sample_rate": media.get("sample_rate", media.get("sampleRate")),
+                    "channels": media.get("channels"),
+                    "timestamp_seconds": media.get(
+                        "timestamp_seconds", media.get("timestampSeconds")
+                    ),
+                    "duration_seconds": media.get(
+                        "duration_seconds", media.get("durationSeconds")
+                    ),
+                }
+            )
+        else:
+            media_meta_json = json.dumps(media)
+    return payload_json, media_meta_json, media_bytes
+
+
+class CapabilityStream:
+    """Caller-side streaming handle returned by ``node.open_stream(...)``."""
+
+    def __init__(self, native_session: Any) -> None:
+        self._native = native_session
+        self._open_result: dict[str, Any] = json.loads(native_session.open_result_json)
+
+    @property
+    def open_result(self) -> dict[str, Any]:
+        return self._open_result
+
+    @property
+    def has_input(self) -> bool:
+        return bool(self._native.has_input)
+
+    async def next_frame(self) -> dict[str, Any] | None:
+        return _decode_frame(await self._native.next_frame())
+
+    def __aiter__(self) -> AsyncIterator[dict[str, Any]]:
+        return self
+
+    async def __anext__(self) -> dict[str, Any]:
+        frame = await self.next_frame()
+        if frame is None:
+            raise StopAsyncIteration
+        return frame
+
+    async def send_chunk(
+        self,
+        *,
+        payload: dict[str, Any] | None = None,
+        media: dict[str, Any] | None = None,
+    ) -> None:
+        payload_json, media_meta_json, media_bytes = _encode_chunk(payload, media)
+        await self._native.send_chunk(payload_json, media_meta_json, media_bytes)
+
+    async def complete(self) -> None:
+        await self._native.complete()
+
+    async def cancel(self) -> None:
+        await self._native.cancel()
+
+
+class CapabilityStreamContext:
+    """Provider-side streaming context passed to ``register_stream_capability`` handlers."""
+
+    def __init__(self, native_ctx: Any) -> None:
+        self._native = native_ctx
+        self._call: dict[str, Any] = json.loads(native_ctx.call_json)
+
+    @property
+    def call(self) -> dict[str, Any]:
+        return self._call
+
+    @property
+    def is_cancelled(self) -> bool:
+        return bool(self._native.is_cancelled)
+
+    async def next_input(self) -> dict[str, Any] | None:
+        return _decode_frame(await self._native.next_input())
+
+    async def inputs(self) -> AsyncIterator[dict[str, Any]]:
+        while True:
+            frame = await self.next_input()
+            if frame is None:
+                return
+            yield frame
+
+    async def send_chunk(
+        self,
+        *,
+        payload: dict[str, Any] | None = None,
+        media: dict[str, Any] | None = None,
+    ) -> None:
+        payload_json, media_meta_json, media_bytes = _encode_chunk(payload, media)
+        await self._native.send_chunk(payload_json, media_meta_json, media_bytes)
 
 
 def _http_json(url: str, body: dict[str, Any] | None = None, timeout: float = 30.0) -> Any:
@@ -149,6 +294,54 @@ class SkulkNode:
             return json.dumps(result)
 
         return str(await self._native.register_capability(json.dumps(descriptor), _wrapped))
+
+    async def register_stream_capability(
+        self,
+        descriptor: dict[str, Any],
+        handler: StreamHandlerFn,
+    ) -> str:
+        if self._mode == "sidecar":
+            raise RuntimeError('register_stream_capability is supported in mode="embedded"')
+        if not callable(handler):
+            raise TypeError("handler must be a callable (ctx) -> dict | None")
+
+        async def _wrapped(native_ctx: Any) -> str | None:
+            ctx = CapabilityStreamContext(native_ctx)
+            result = handler(ctx)
+            if inspect.isawaitable(result):
+                result = await result
+            if result is None:
+                return None
+            return json.dumps(result)
+
+        return str(await self._native.register_stream_capability(json.dumps(descriptor), _wrapped))
+
+    async def open_stream(
+        self,
+        *,
+        target_node: str,
+        capability_id: str,
+        version: str,
+        descriptor_revision: str,
+        payload: dict[str, Any] | None = None,
+        timeout_seconds: float | None = None,
+        caller_context: dict[str, Any] | None = None,
+    ) -> CapabilityStream:
+        if self._mode == "sidecar":
+            raise RuntimeError('open_stream is supported in mode="embedded"')
+        req: dict[str, Any] = {
+            "target_node": target_node,
+            "capability_id": capability_id,
+            "version": version,
+            "descriptor_revision": descriptor_revision,
+            "payload": payload or {},
+        }
+        if timeout_seconds is not None:
+            req["timeout_seconds"] = timeout_seconds
+        if caller_context is not None:
+            req["caller_context"] = caller_context
+        native_session = await self._native.open_stream(json.dumps(req))
+        return CapabilityStream(native_session)
 
     async def describe_peer(self, target_node: str) -> list[dict[str, Any]]:
         if self._mode == "sidecar":

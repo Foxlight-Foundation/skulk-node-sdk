@@ -187,6 +187,69 @@ print(res["result"])
 
 ---
 
-## 6. Complete Runnable Example
+## 6. Streaming Binary Capabilities (`PROVIDER_DATA`)
+
+Use `register_stream_capability` and `open_stream` for `server_streaming`, `client_streaming`, and `bidirectional` capabilities with native Python `bytes` (zero base64 overhead, up to 1 MiB per frame):
+
+```python
+# Provider side
+async def handle_audio_echo(ctx) -> dict:
+    total = 0
+    async for frame in ctx.inputs():
+        if frame["kind"] == "chunk" and frame["media"] and frame["media"]["kind"] == "inline":
+            raw: bytes = frame["media"]["data"]
+            total += len(raw)
+            await ctx.send_chunk(
+                payload={"echoed": len(raw)},
+                media={
+                    "media_type": frame["media"]["media_type"],
+                    "data": raw,
+                    "codec": frame["media"]["codec"],
+                    "sample_rate": frame["media"]["sample_rate"],
+                    "channels": frame["media"]["channels"],
+                },
+            )
+        elif frame["kind"] == "completed":
+            break
+    return {"total_bytes": total}
+
+stream_rev = await node.register_stream_capability(
+    {
+        "id": "audio.echo",
+        "version": "1.0.0",
+        "title": "Bidirectional Audio Echo",
+        "description": "Echoes raw binary PCM frames over Zenoh PROVIDER_DATA.",
+        "io_mode": "bidirectional",
+        "input_schema": {"type": "object"},
+        "input_chunk_schema": {"type": "object"},
+        "output_chunk_schema": {"type": "object"},
+    },
+    handle_audio_echo,
+)
+
+# Caller side
+stream = await caller.open_stream(
+    target_node=provider_node_id,
+    capability_id="audio.echo",
+    version="1.0.0",
+    descriptor_revision=stream_rev,
+    payload={},
+)
+await stream.send_chunk(
+    media={"media_type": "audio/pcm", "data": b"\x01\x02\x03\x04", "sample_rate": 24000, "channels": 1}
+)
+await stream.complete()
+
+async for frame in stream:
+    if frame["kind"] == "chunk" and frame["media"] and frame["media"]["kind"] == "inline":
+        print("Received bytes:", len(frame["media"]["data"]))
+    elif frame["kind"] == "completed":
+        print("Final summary:", frame["payload"])
+        break
+```
+
+---
+
+## 7. Complete Runnable Example
 
 See [`examples/python-app-server/server.py`](../examples/python-app-server/server.py) for a complete stdlib-only Python App Server you can run immediately.

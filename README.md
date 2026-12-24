@@ -240,8 +240,8 @@ See [`docs/rust-and-cli.md`](docs/rust-and-cli.md) for unary handlers, bidirecti
 | `crates/skulk-fabric-core` | `skulk-fabric-core` | libp2p + Zenoh mTLS runtime, Skulk wire types, unicast `PROVIDER_RPC` + `PROVIDER_DATA`, `InferenceClient`, `LocalOpenAiProxy`, and `hooks` |
 | `crates/skulk-capability-host` | `skulk-capability-host` | `InProcessCapabilityHost` (unary + streaming), `SupervisedCapabilityHost` (`skulk.transport/1` UDS), `CompositeCapabilityHost` |
 | `crates/skulk-capnode` | `skulk-capnode` | Standalone CLI daemon (`--echo-demo`, `--openai-proxy`, `--dev-sidecar`, `--app-id`, `--plugin-startup`) |
-| `bindings/node` | `@foxlight/skulk-node-sdk` | Node.js / TypeScript N-API binding (`embedded` & `sidecar` modes) |
-| `bindings/python` | `skulk-node-sdk` | Thin Python PyO3 wheel (`embedded` & `sidecar` modes, zero runtime deps) |
+| `bindings/node` | `@foxlight/skulk-node-sdk` | Node.js / TypeScript N-API binding (`embedded` & `sidecar` modes, unary + binary streaming) |
+| `bindings/python` | `skulk-node-sdk` | Thin Python PyO3 wheel (`embedded` & `sidecar` modes, unary + binary streaming, zero runtime deps) |
 | `examples/` | Examples | Runnable Node.js and Python App Server starters |
 | `docs/` | Documentation | Architecture, Node.js, Python, and Rust/CLI guides |
 

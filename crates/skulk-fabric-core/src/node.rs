@@ -72,7 +72,8 @@ impl PeerInfo {
     }
 }
 
-type StreamCancelFn =
+/// Callback returned by [`CapabilityStreamSession::into_parts`] for lock-free cancellation.
+pub type StreamCancelFn =
     Arc<dyn Fn() -> futures::future::BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 /// Active caller-side streaming session returned by [`FabricNode::stream_capability`].
@@ -87,6 +88,19 @@ pub struct CapabilityStreamSession {
 }
 
 impl CapabilityStreamSession {
+    /// Decompose this session into independent components so callers/bindings can
+    /// read frames, write input chunks, and cancel concurrently without lock contention.
+    pub fn into_parts(
+        self,
+    ) -> (
+        CapabilityResult,
+        mpsc::Receiver<CapabilityStreamFrame>,
+        Option<CapabilityStreamInput>,
+        Option<StreamCancelFn>,
+    ) {
+        (self.open_result, self.frames, self.input, self.cancel_fn)
+    }
+
     /// Cancel this stream idempotently via `PROVIDER_RPC` `stream_cancel`.
     pub async fn cancel(&self) -> Result<(), String> {
         if let Some(ref f) = self.cancel_fn {

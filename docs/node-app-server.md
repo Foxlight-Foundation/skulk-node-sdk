@@ -185,7 +185,72 @@ if (provider) {
 
 ---
 
-## 7. Graceful Shutdown
+## 7. Streaming Binary Capabilities (`PROVIDER_DATA`)
+
+Use `registerStreamCapability` and `openStream` to host or consume `server_streaming`, `client_streaming`, and `bidirectional` capabilities with zero-base64 `Buffer` / `Uint8Array` binary media attachments (up to 1 MiB per frame):
+
+```ts
+// Provider side
+const streamRev = await node.registerStreamCapability(
+  {
+    id: "audio.echo",
+    version: "1.0.0",
+    title: "Bidirectional Audio Echo",
+    description: "Echoes raw binary PCM chunks over Zenoh PROVIDER_DATA.",
+    io_mode: "bidirectional",
+    input_schema: { type: "object" },
+    input_chunk_schema: { type: "object" },
+    output_chunk_schema: { type: "object" },
+  },
+  async (ctx) => {
+    let totalBytes = 0;
+    for await (const frame of ctx.inputs()) {
+      if (frame.kind === "chunk" && frame.media?.kind === "inline") {
+        totalBytes += frame.media.data.length;
+        await ctx.sendChunk({
+          payload: { echoed: frame.media.data.length },
+          media: {
+            mediaType: frame.media.mediaType,
+            data: frame.media.data,
+            codec: frame.media.codec,
+            sampleRate: frame.media.sampleRate,
+            channels: frame.media.channels,
+          },
+        });
+      } else if (frame.kind === "completed") {
+        break;
+      }
+    }
+    return { total_bytes: totalBytes };
+  }
+);
+
+// Caller side
+const stream = await caller.openStream({
+  targetNode: providerNodeId,
+  capabilityId: "audio.echo",
+  version: "1.0.0",
+  descriptorRevision: streamRev,
+  payload: {},
+});
+await stream.sendChunk({
+  media: { mediaType: "audio/pcm", data: Buffer.from([1, 2, 3, 4]), sampleRate: 24000, channels: 1 },
+});
+await stream.complete(); // half-closes input without stopping provider output
+
+for await (const frame of stream) {
+  if (frame.kind === "chunk" && frame.media?.kind === "inline") {
+    console.log("Received bytes:", frame.media.data.length);
+  } else if (frame.kind === "completed") {
+    console.log("Final summary:", frame.payload);
+    break;
+  }
+}
+```
+
+---
+
+## 8. Graceful Shutdown
 
 Always call `await node.shutdown()` on `SIGINT` / `SIGTERM`. This stops the loopback OpenAI proxy, closes the Zenoh + libp2p sessions, and releases registered N-API `ThreadsafeFunction` callbacks so Node.js exits cleanly with zero hanging handles:
 

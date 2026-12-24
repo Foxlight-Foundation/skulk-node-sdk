@@ -225,3 +225,104 @@ test('mode: "sidecar" connects to a live skulk-capnode --dev-sidecar and invokes
     await provider.shutdown();
   }
 });
+
+test("bidirectional binary streaming over real Zenoh mTLS PROVIDER_DATA in Node.js", async () => {
+  const provider = await SkulkNode.start({
+    zenohListen: ["tls/127.0.0.1:0"],
+    multicastScouting: false,
+  });
+
+  try {
+    const rev = await provider.registerStreamCapability(
+      {
+        id: "audio.echo",
+        version: "1.0.0",
+        title: "JS Bidirectional Binary Echo",
+        description: "Echoes raw binary PCM chunks over Zenoh PROVIDER_DATA.",
+        io_mode: "bidirectional",
+        input_schema: { type: "object" },
+        input_chunk_schema: { type: "object" },
+        output_chunk_schema: { type: "object" },
+      },
+      async (ctx) => {
+        let totalBytes = 0;
+        for await (const frame of ctx.inputs()) {
+          if (frame.kind === "chunk" && frame.media?.kind === "inline") {
+            totalBytes += frame.media.data.length;
+            await ctx.sendChunk({
+              payload: { echoed: frame.media.data.length },
+              media: {
+                mediaType: frame.media.mediaType,
+                data: frame.media.data,
+                codec: frame.media.codec,
+                sampleRate: frame.media.sampleRate,
+                channels: frame.media.channels,
+              },
+            });
+          } else if (frame.kind === "completed") {
+            break;
+          }
+        }
+        return { total_bytes: totalBytes, subject: ctx.call.caller_context?.subject_id ?? "anon" };
+      }
+    );
+
+    const locators = await provider.zenohListenAddresses();
+    const caller = await SkulkNode.start({
+      zenohListen: ["tls/127.0.0.1:0"],
+      zenohConnect: locators,
+      multicastScouting: false,
+    });
+
+    try {
+      const deadline = Date.now() + 10_000;
+      while ((await caller.zenohPeerCount()) === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await new Promise((r) => setTimeout(r, 250));
+
+      const stream = await caller.openStream({
+        targetNode: provider.nodeId(),
+        capabilityId: "audio.echo",
+        version: "1.0.0",
+        descriptorRevision: rev,
+        payload: {},
+        callerContext: { app_id: "notes.app", subject_id: "stream-user" },
+      });
+      assert.equal(stream.openResult.ok, true);
+      assert.equal(stream.hasInput, true);
+
+      const pcm1 = Buffer.from([1, 2, 3, 4]);
+      const pcm2 = Buffer.from([5, 6, 7, 8, 9]);
+      await stream.sendChunk({
+        media: { mediaType: "audio/pcm", data: pcm1, codec: "pcm_s16le", sampleRate: 24000, channels: 1 },
+      });
+      await stream.sendChunk({
+        media: { mediaType: "audio/pcm", data: pcm2, codec: "pcm_s16le", sampleRate: 24000, channels: 1 },
+      });
+      await stream.complete();
+
+      const received = [];
+      let sawStarted = false;
+      let finalPayload = null;
+      for await (const frame of stream) {
+        if (frame.kind === "started") {
+          sawStarted = true;
+        } else if (frame.kind === "chunk" && frame.media?.kind === "inline") {
+          received.push(frame.media.data);
+        } else if (frame.kind === "completed") {
+          finalPayload = frame.payload;
+          break;
+        }
+      }
+
+      assert.equal(sawStarted, true);
+      assert.deepEqual(Buffer.concat(received), Buffer.concat([pcm1, pcm2]));
+      assert.deepEqual(finalPayload, { total_bytes: 9, subject: "stream-user" });
+    } finally {
+      await caller.shutdown();
+    }
+  } finally {
+    await provider.shutdown();
+  }
+});

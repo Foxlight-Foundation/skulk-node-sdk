@@ -217,6 +217,110 @@ async def test_sidecar_mode() -> None:
                 proc.kill()
 
 
+async def test_bidirectional_binary_stream() -> None:
+    async with await SkulkNode.start(
+        namespace="py-pyo3-smoke-isolated",
+        zenoh_listen=["tls/127.0.0.1:0"],
+        multicast_scouting=False,
+    ) as provider:
+        async def handle_audio_echo(ctx) -> dict:
+            total = 0
+            async for frame in ctx.inputs():
+                if frame["kind"] == "chunk" and frame["media"] and frame["media"]["kind"] == "inline":
+                    raw = frame["media"]["data"]
+                    assert isinstance(raw, bytes)
+                    total += len(raw)
+                    await ctx.send_chunk(
+                        payload={"echoed": len(raw)},
+                        media={
+                            "media_type": frame["media"]["media_type"],
+                            "data": raw,
+                            "codec": frame["media"]["codec"],
+                            "sample_rate": frame["media"]["sample_rate"],
+                            "channels": frame["media"]["channels"],
+                        },
+                    )
+                elif frame["kind"] == "completed":
+                    break
+            subject = (ctx.call.get("caller_context") or {}).get("subject_id", "anon")
+            return {"total_bytes": total, "subject": subject}
+
+        rev = await provider.register_stream_capability(
+            {
+                "id": "audio.echo",
+                "version": "1.0.0",
+                "title": "Python Bidirectional Binary Echo",
+                "description": "Echoes raw binary PCM chunks over Zenoh PROVIDER_DATA.",
+                "io_mode": "bidirectional",
+                "input_schema": {"type": "object"},
+                "input_chunk_schema": {"type": "object"},
+                "output_chunk_schema": {"type": "object"},
+            },
+            handle_audio_echo,
+        )
+        locators = await provider.zenoh_listen_addresses()
+
+        async with await SkulkNode.start(
+            namespace="py-pyo3-smoke-isolated",
+            zenoh_listen=["tls/127.0.0.1:0"],
+            zenoh_connect=locators,
+            multicast_scouting=False,
+        ) as caller:
+            deadline = time.monotonic() + 10.0
+            while await caller.zenoh_peer_count() == 0 and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.25)
+
+            stream = await caller.open_stream(
+                target_node=provider.node_id,
+                capability_id="audio.echo",
+                version="1.0.0",
+                descriptor_revision=rev,
+                payload={},
+                caller_context={"app_id": "notes.py", "subject_id": "py-stream-user"},
+            )
+            assert stream.open_result["ok"] is True, stream.open_result
+            assert stream.has_input is True
+
+            pcm1 = bytes([10, 20, 30, 40])
+            pcm2 = bytes([50, 60, 70, 80, 90])
+            await stream.send_chunk(
+                media={
+                    "media_type": "audio/pcm",
+                    "data": pcm1,
+                    "codec": "pcm_s16le",
+                    "sample_rate": 24000,
+                    "channels": 1,
+                }
+            )
+            await stream.send_chunk(
+                media={
+                    "media_type": "audio/pcm",
+                    "data": pcm2,
+                    "codec": "pcm_s16le",
+                    "sample_rate": 24000,
+                    "channels": 1,
+                }
+            )
+            await stream.complete()
+
+            received = bytearray()
+            saw_started = False
+            final_payload = None
+            async for frame in stream:
+                if frame["kind"] == "started":
+                    saw_started = True
+                elif frame["kind"] == "chunk" and frame["media"] and frame["media"]["kind"] == "inline":
+                    received.extend(frame["media"]["data"])
+                elif frame["kind"] == "completed":
+                    final_payload = frame["payload"]
+                    break
+
+            assert saw_started is True
+            assert bytes(received) == pcm1 + pcm2
+            assert final_payload == {"total_bytes": 9, "subject": "py-stream-user"}
+
+
 async def main() -> None:
     t0 = time.monotonic()
     await test_embedded_two_nodes()
@@ -225,6 +329,9 @@ async def main() -> None:
     await test_sidecar_mode()
     t2 = time.monotonic()
     print(f"PASS test_sidecar_mode ({(t2 - t1) * 1000:.0f} ms)")
+    await test_bidirectional_binary_stream()
+    t3 = time.monotonic()
+    print(f"PASS test_bidirectional_binary_stream ({(t3 - t2) * 1000:.0f} ms)")
 
 
 if __name__ == "__main__":

@@ -22,6 +22,155 @@ function loadNativeAddon() {
   );
 }
 
+function decodeNativeFrame(raw) {
+  if (!raw) {
+    return null;
+  }
+  const meta = JSON.parse(raw.metaJson);
+  let media = null;
+  if (meta.media_meta) {
+    if (meta.media_meta.kind === "inline") {
+      media = {
+        kind: "inline",
+        mediaType: meta.media_meta.media_type,
+        data: raw.mediaData ?? Buffer.alloc(0),
+        codec: meta.media_meta.codec ?? null,
+        sampleRate: meta.media_meta.sample_rate ?? null,
+        channels: meta.media_meta.channels ?? null,
+        timestampSeconds: meta.media_meta.timestamp_seconds ?? null,
+        durationSeconds: meta.media_meta.duration_seconds ?? null,
+      };
+    } else {
+      media = meta.media_meta;
+    }
+  }
+  return {
+    callId: meta.call_id,
+    direction: meta.direction,
+    sequence: meta.sequence,
+    kind: meta.kind,
+    synthetic: Boolean(meta.synthetic),
+    payload: meta.payload ?? null,
+    media,
+    error: meta.error ?? null,
+  };
+}
+
+function encodeChunkArgs(chunk = {}) {
+  const payloadJson =
+    chunk && chunk.payload !== undefined && chunk.payload !== null
+      ? JSON.stringify(chunk.payload)
+      : null;
+  let mediaMetaJson = null;
+  let mediaData = null;
+  if (chunk && chunk.media) {
+    const m = chunk.media;
+    if (m.data !== undefined && m.data !== null) {
+      mediaData = Buffer.isBuffer(m.data) ? m.data : Buffer.from(m.data);
+      mediaMetaJson = JSON.stringify({
+        mediaType: m.mediaType ?? m.media_type,
+        codec: m.codec ?? null,
+        sampleRate: m.sampleRate ?? m.sample_rate ?? null,
+        channels: m.channels ?? null,
+        timestampSeconds: m.timestampSeconds ?? m.timestamp_seconds ?? null,
+        durationSeconds: m.durationSeconds ?? m.duration_seconds ?? null,
+      });
+    } else {
+      mediaMetaJson = JSON.stringify(m);
+    }
+  }
+  return { payloadJson, mediaMetaJson, mediaData };
+}
+
+/**
+ * Caller-side streaming handle returned by `node.openStream(...)`.
+ * Supports `for await (const frame of stream)` plus `sendChunk`, `complete`, and `cancel`.
+ */
+export class CapabilityStream {
+  #native;
+  #openResult;
+
+  constructor(nativeSession) {
+    this.#native = nativeSession;
+    this.#openResult = JSON.parse(nativeSession.openResultJson());
+  }
+
+  get openResult() {
+    return this.#openResult;
+  }
+
+  get hasInput() {
+    return this.#native.hasInput();
+  }
+
+  async nextFrame() {
+    return decodeNativeFrame(await this.#native.nextFrame());
+  }
+
+  async *[Symbol.asyncIterator]() {
+    while (true) {
+      const frame = await this.nextFrame();
+      if (!frame) {
+        return;
+      }
+      yield frame;
+    }
+  }
+
+  async sendChunk(chunk = {}) {
+    const { payloadJson, mediaMetaJson, mediaData } = encodeChunkArgs(chunk);
+    await this.#native.sendChunk(payloadJson, mediaMetaJson, mediaData);
+  }
+
+  async complete() {
+    await this.#native.complete();
+  }
+
+  async cancel() {
+    await this.#native.cancel();
+  }
+}
+
+/**
+ * Provider-side streaming context passed to handlers registered via `node.registerStreamCapability(...)`.
+ */
+export class CapabilityStreamContext {
+  #native;
+  #call;
+
+  constructor(nativeCtx) {
+    this.#native = nativeCtx;
+    this.#call = JSON.parse(nativeCtx.callJson());
+  }
+
+  get call() {
+    return this.#call;
+  }
+
+  isCancelled() {
+    return this.#native.isCancelled();
+  }
+
+  async nextInput() {
+    return decodeNativeFrame(await this.#native.nextInput());
+  }
+
+  async *inputs() {
+    while (true) {
+      const frame = await this.nextInput();
+      if (!frame) {
+        return;
+      }
+      yield frame;
+    }
+  }
+
+  async sendChunk(chunk = {}) {
+    const { payloadJson, mediaMetaJson, mediaData } = encodeChunkArgs(chunk);
+    await this.#native.sendChunk(payloadJson, mediaMetaJson, mediaData);
+  }
+}
+
 /**
  * First-class Skulk Capability & App Node for Node.js / TypeScript servers.
  *
@@ -131,6 +280,59 @@ export class SkulkNode {
       return JSON.stringify(result);
     };
     return this.#native.registerCapability(JSON.stringify(descriptor), wrapped);
+  }
+
+  /**
+   * Register a JS/TS async streaming handler (`server_streaming`, `client_streaming`, or `bidirectional`).
+   * Returning an object emits a `completed` frame with that final payload.
+   * Returns the pinned 16-hex `descriptor_revision`.
+   */
+  async registerStreamCapability(descriptor, handler) {
+    if (this.#mode === "sidecar") {
+      throw new Error('registerStreamCapability is supported in mode: "embedded"');
+    }
+    if (typeof handler !== "function") {
+      throw new TypeError("handler must be an async function (ctx) => object | null | void");
+    }
+    const wrapped = async (nativeCtx) => {
+      const ctx = new CapabilityStreamContext(nativeCtx);
+      const result = await handler(ctx);
+      if (result === undefined || result === null) {
+        return null;
+      }
+      return JSON.stringify(result);
+    };
+    return this.#native.registerStreamCapability(JSON.stringify(descriptor), wrapped);
+  }
+
+  /**
+   * Open a streaming capability (`server_streaming`, `client_streaming`, or `bidirectional`)
+   * on a remote peer over unicast Zenoh `PROVIDER_RPC` + `PROVIDER_DATA`.
+   */
+  async openStream({
+    targetNode,
+    capabilityId,
+    version,
+    descriptorRevision,
+    payload = {},
+    timeoutSeconds,
+    callerContext,
+  }) {
+    if (this.#mode === "sidecar") {
+      throw new Error('openStream is supported in mode: "embedded"');
+    }
+    const session = await this.#native.openStream(
+      JSON.stringify({
+        targetNode,
+        capabilityId,
+        version,
+        descriptorRevision,
+        payload,
+        timeoutSeconds,
+        callerContext,
+      })
+    );
+    return new CapabilityStream(session);
   }
 
   async describePeer(targetNode) {

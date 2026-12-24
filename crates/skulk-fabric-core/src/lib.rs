@@ -12,7 +12,7 @@ pub use hooks::{
     PskTrustProvider, RelayTransport, TransportEndpoints, TrustMaterial, TrustProvider,
 };
 pub use inference::{ApiEndpointResolver, InferenceClient, LocalOpenAiProxy};
-pub use node::{CapabilityStreamSession, FabricNode, NodeConfig, PeerInfo};
+pub use node::{CapabilityStreamSession, FabricNode, NodeConfig, PeerInfo, StreamCancelFn};
 pub use rpc::{CapabilityRpcBackend, EmptyCapabilityBackend, PendingRpcMap, RpcDispatcher};
 pub use stream::{
     BlobMediaAttachment, CapabilityStreamFrame, CapabilityStreamInput, InlineMediaAttachment,
