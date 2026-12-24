@@ -1,39 +1,117 @@
 # skulk-node-sdk
 
-Ultra-lightweight Rust SDK, standalone daemon (`skulk-capnode`), and native Node.js / Python bindings for building **Skulk Capability Nodes** and **Skulk App Nodes**.
+**Build lightweight Capability Nodes, AI Agents, and full-stack Client-Server App Nodes directly on the Skulk fabric — in Rust, Node.js/TypeScript, or Python.**
 
-## Why `skulk-node-sdk`?
+[![CI](https://github.com/Foxlight-Foundation/skulk-node-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/Foxlight-Foundation/skulk-node-sdk/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.md)
 
-- **Tiny Footprint:** `skulk-capnode` compiles to a ~12 MB static binary with ~5.8 MB macOS `phys_footprint` (~17 MB RSS) and ~7 ms startup — no Python runtime, no MLX/PyTorch, no inference stack required.
-- **Same-Host Coexistence:** Capability & App Nodes advertise `participation = "capability"` and `api_available = false`, serving capability discovery, unary RPC, and streaming control over unicast mutual-TLS Zenoh (`provider_rpc/<node_id>` + `provider_data/<node_id>`) with zero inbound port `52415` conflicts.
-- **First-Class App Nodes:** Client-server apps (Express, Next.js, Fastify, FastAPI, Django, Axum) can embed the Skulk fabric directly in-process, advertise launchable `CapabilityNodeSurface` UIs in the Skulk Dashboard, serve schema-validated capabilities, forward per-user `ScopedCallerContext`, and call cluster LLMs through an opt-in loopback OpenAI-compatible proxy (`http://127.0.0.1:<port>/v1`).
-- **Hot-Reload Friendly (`--dev-sidecar`):** During local web development (`next dev`, `tsx watch`, `uvicorn --reload`), run `skulk-capnode --dev-sidecar` once and attach your app with `mode: "sidecar"` so restarts never flap the cluster PeerId.
-- **Unified Capability Hosting (`skulk-capability-host`):** Combines in-process handlers (`InProcessCapabilityHost`, Draft 2020-12 JSON Schema validated via `skulk-capability-kernel`) and out-of-process `skulk.transport/1` packages (`SupervisedCapabilityHost`) behind one `CompositeCapabilityHost`.
-- **Open-Core Extension Hooks (`skulk_fabric_core::hooks`):** Clean trait boundaries (`TrustProvider`, `RelayTransport`, `PolicyInterceptor`) with open-source LAN/Tailscale + PSK defaults so commercial WAN relays, enterprise PKI/mTLS, and policy/metering engines plug in cleanly from external crates.
+`skulk-node-sdk` embeds Skulk's libp2p + mutual-TLS Zenoh fabric runtime (`NETWORK_VERSION = v0.0.3`) and `skulk-capability-kernel` schema validator directly inside your service or standalone binary — **without** pulling in Python, MLX, PyTorch, or any inference engine.
 
-## Workspace Layout
+| Metric | `skulk-capnode` (release, Apple Silicon) | Full Skulk Inference Node |
+| --- | --- | --- |
+| Binary / install footprint | **~12 MB** static binary | Python + MLX/CUDA + model runtimes |
+| Idle memory (`phys_footprint` / RSS) | **~5.8 MB** / ~17 MB RSS | ~250–600+ MB before model load |
+| Cold startup time | **~7 ms** | Seconds |
+| Inbound HTTP port required | **None** (zero port `52415` conflicts) | `52415` |
+| Fabric role | `participation="capability"`, `api_available=false` | `full` / `management` |
 
-| Path | Description |
+---
+
+## When Should I Use `skulk-node-sdk`?
+
+Choose the right Foxlight tool for what you are building:
+
+| What you are building | Use |
 | --- | --- |
-| `crates/skulk-fabric-core` | libp2p + Zenoh mTLS fabric runtime, Skulk wire types, unicast `PROVIDER_RPC` + `PROVIDER_DATA` streaming, `InferenceClient`, `LocalOpenAiProxy`, and open-core hooks |
-| `crates/skulk-capability-host` | `InProcessCapabilityHost` (unary & streaming), `SupervisedCapabilityHost` (`skulk.transport/1` UDS), and `CompositeCapabilityHost` |
-| `crates/skulk-capnode` | Standalone static CLI daemon with `--echo-demo`, `--openai-proxy`, `--dev-sidecar`, `--app-id`, and `--plugin-startup` |
-| `bindings/node` | `@foxlight/skulk-node-sdk` — Node.js / TypeScript N-API binding (`embedded` & `sidecar` modes) |
-| `bindings/python` | `skulk-node-sdk` — thin Python PyO3 wheel (`embedded` & `sidecar` modes, zero MLX/Torch/FastAPI deps) |
-| `examples/node-app-server` | Zero-dependency runnable Node.js App Server hosting a web UI, capability, and cluster OpenAI proxy |
+| A **standalone client-server web app** (Express, Next.js, Fastify, FastAPI, Django, Axum) that joins a Skulk cluster, shows up in the Skulk Dashboard, calls cluster LLMs, and exposes capabilities | **`skulk-node-sdk`** (`@foxlight/skulk-node-sdk` / `skulk-node-sdk` / `skulk-fabric-core`) |
+| A **tiny headless capability node** on a Raspberry Pi, VPS, container, or sidecar serving tools/integrations without running local models | **`skulk-capnode`** or **`skulk-fabric-core`** |
+| A **sandboxed plugin installed and supervised inside Skulk's plugin manager** (with catalog distribution, lifecycle management, and settings UI) | [`skulk-capability-sdk`](https://github.com/Foxlight-Foundation/skulk-capability-sdk) (can *also* be hosted by `skulk-capnode --plugin-startup`) |
+| A **GPU/Apple Silicon node that serves LLMs, speech, or image models** | [`Skulk`](https://github.com/Foxlight-Foundation/Skulk) |
 
-## Quickstarts
+---
 
-### 1. Standalone Daemon (`skulk-capnode`)
+## Architecture at a Glance
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│  Your App Server / Agent (Node.js, Python, Rust, or skulk-capnode)   │
+│                                                                      │
+│  ┌─────────────────────────┐     ┌────────────────────────────────┐  │
+│  │  Web UI / HTTP Server   │     │  Capability Handlers           │  │
+│  │  (appSurface in         │     │  • In-process JS/Py/Rust       │  │
+│  │   Skulk Dashboard)      │     │  • Out-of-process plugins      │  │
+│  └───────────┬─────────────┘     │    (skulk.transport/1 UDS)     │  │
+│              │                   └───────────────┬────────────────┘  │
+│              │  OpenAI SDK                       │ Draft 2020-12     │
+│              ▼  (optional)                       ▼ Schema Guard      │
+│  ┌─────────────────────────┐     ┌────────────────────────────────┐  │
+│  │  LocalOpenAiProxy       │     │  skulk-capability-host         │  │
+│  │  http://127.0.0.1:<p>/v1│     │  (skulk-capability-kernel)     │  │
+│  └───────────┬─────────────┘     └───────────────┬────────────────┘  │
+│              └─────────────────┬─────────────────┘                   │
+│                                ▼                                     │
+│  ┌────────────────────────────────────────────────────────────────┐  │
+│  │  skulk-fabric-core (Rust)                                      │  │
+│  │  • libp2p peer discovery + NodeResources/Capabilities telemetry│  │
+│  │  • Mutual-TLS Zenoh unicast PROVIDER_RPC + PROVIDER_DATA       │  │
+│  │  • Open-core hooks: TrustProvider, RelayTransport, Policy      │  │
+│  └────────────────────────────────────────────────────────────────┘  │
+└──────────────────────────────────┬───────────────────────────────────┘
+                                   │ Mutual-TLS Zenoh + libp2p
+                                   ▼
+                 Skulk Cluster (Inference Nodes, Dashboard, Peers)
+```
+
+Key guarantees:
+- **Same-host coexistence:** Run `skulk-capnode` or an embedded App Node on the exact same machine as a full Skulk node — ephemeral ports and `api_available=false` ensure zero port `52415` conflicts and zero master-election interference.
+- **Strict contract enforcement:** Every incoming capability call is validated against its compiled JSON Schema (Draft 2020-12 via `skulk-capability-kernel`) and pinned 16-hex `descriptor_revision` *before* your handler executes.
+- **Per-user attribution (`ScopedCallerContext`):** App servers can pass `{ app_id, subject_id, tenant_id, session_id }` on calls so downstream capabilities enforce per-user isolation without sharing cluster credentials.
+- **Hot-reload dev workflow (`--dev-sidecar`):** During local development (`next dev`, `node --watch`, `uvicorn --reload`), run `skulk-capnode --dev-sidecar` once and attach your app with `mode: "sidecar"` so code reloads never flap your cluster `PeerId`.
+
+---
+
+## Documentation Guides
+
+Read the in-depth guides in [`docs/`](docs/):
+
+- **[Architecture & Wire Protocol](docs/architecture.md)** — Fabric topology, `PROVIDER_RPC` / `PROVIDER_DATA` framing, schema validation, `ScopedCallerContext`, and open-core extension hooks (`TrustProvider`, `RelayTransport`, `PolicyInterceptor`).
+- **[Node.js & TypeScript App Servers](docs/node-app-server.md)** — Building Express, Next.js, Fastify, or `node:http` App Nodes with embedded N-API mode, `--dev-sidecar` hot-reload, Dashboard `appSurface`, and drop-in OpenAI SDK usage.
+- **[Python App Servers & Agents](docs/python-guide.md)** — Building thin Python (`>= 3.13`) asyncio/FastAPI services with zero MLX/Torch dependencies, embedded & sidecar modes, and `maturin` wheel builds.
+- **[Rust SDK & `skulk-capnode` CLI](docs/rust-and-cli.md)** — Embedding `skulk-fabric-core` + `skulk-capability-host`, unary and bidirectional binary streaming handlers, `--plugin-startup` (`skulk.transport/1` UDS), custom hooks, and full CLI flag reference.
+
+---
+
+## Runnable Examples
+
+Every example is tested and runnable directly from this repository:
+
+| Example | Language | Demonstrates |
+| --- | --- | --- |
+| [`examples/node-app-server/`](examples/node-app-server/) | Node.js (zero npm deps) | HTTP web UI + Dashboard `appSurface` + `app.greet@1.0.0` capability + `/api/models` & `/api/chat` via cluster LLM proxy + embedded & `--dev-sidecar` modes |
+| [`examples/python-app-server/`](examples/python-app-server/) | Python 3.13 (stdlib only) | Async HTTP API + Dashboard `app_surface` + `py.greet@1.0.0` capability + cluster LLM calls + embedded & `--dev-sidecar` modes |
+| [`crates/skulk-capability-host/examples/streaming_node.rs`](crates/skulk-capability-host/examples/streaming_node.rs) | Rust | Hosting both a unary capability and a bidirectional binary streaming capability over live mutual-TLS Zenoh |
+
+---
+
+## 60-Second Quickstarts
+
+### Prerequisites (Building from Source)
+
+Prebuilt npm/PyPI packages are planned for a follow-up release; today you build directly from this repository with:
+- **Rust `>= 1.94`** (`rustup toolchain install 1.94.1`)
+- **Node.js `>= 22`** (for the Node.js/TypeScript binding)
+- **Python `>= 3.13`** (for the Python binding)
+
+### 1. Standalone CLI Daemon (`skulk-capnode`)
 
 ```bash
-# Build release binary
+# Build the ~12 MB release binary
 cargo build --release -p skulk-capnode
 
-# Run an echo capability node alongside a local Skulk cluster
+# Join your local Skulk cluster and serve the built-in echo@1.0.0 capability
 ./target/release/skulk-capnode --echo-demo
 
-# Run as a dev sidecar with an opt-in loopback OpenAI proxy for hot-reloading web apps
+# Run as a dev sidecar + loopback OpenAI proxy for hot-reloading web apps
 ./target/release/skulk-capnode --openai-proxy --dev-sidecar --dev-sidecar-port 54321
 
 # Host an out-of-process skulk.transport/1 plugin bundle
@@ -43,14 +121,19 @@ cargo build --release -p skulk-capnode
 ### 2. Node.js / TypeScript (`@foxlight/skulk-node-sdk`)
 
 ```bash
+# Build the native N-API addon
 cargo build -p skulk-node-napi
 cp target/debug/libskulk_node_napi.dylib bindings/node/skulk_node_napi.node  # .so on Linux
+
+# Run the zero-dependency Node.js App Server example
+node examples/node-app-server/server.mjs
 ```
 
 ```ts
+import OpenAI from "openai";
 import { SkulkNode } from "@foxlight/skulk-node-sdk";
 
-// Production: embedded in-process Rust node (zero sidecar)
+// Production: embedded in-process Rust node (~17 MB RSS, zero sidecar)
 // Dev hot-reload: SkulkNode.start({ mode: "sidecar", sidecarUrl: "http://127.0.0.1:54321" })
 const node = await SkulkNode.start({
   openaiProxy: true,
@@ -63,24 +146,28 @@ const node = await SkulkNode.start({
   },
 });
 
-// Point any OpenAI SDK client straight at the cluster:
-// new OpenAI({ baseURL: node.localOpenAiBaseUrl(), apiKey: "skulk" })
+// Use the official OpenAI SDK pointed directly at your Skulk cluster:
+const openai = new OpenAI({
+  baseURL: node.localOpenAiBaseUrl()!,
+  apiKey: "skulk",
+});
 
+// Expose a schema-validated capability to every peer on the fabric:
 const rev = await node.registerCapability(
   {
     id: "notes.search",
     version: "1.0.0",
     title: "Search Notes",
-    description: "Searches workspace notes.",
+    description: "Searches workspace notes for a caller.",
     input_schema: {
       type: "object",
-      properties: { query: { type: "string" } },
+      properties: { query: { type: "string", minLength: 1 } },
       required: ["query"],
       additionalProperties: false,
     },
     output_schema: {
       type: "object",
-      properties: { hits: { type: "array" } },
+      properties: { hits: { type: "array", items: { type: "string" } } },
       required: ["hits"],
     },
   },
@@ -93,11 +180,13 @@ const rev = await node.registerCapability(
 ### 3. Python (`skulk-node-sdk`)
 
 ```bash
-PY=$(uv python find 3.13)
+# Build the native PyO3 extension (zero MLX/Torch/FastAPI deps)
+PY=$(which python3)  # Python 3.13+
 PYO3_PYTHON="$PY" cargo build -p skulk-node-py --features extension-module
-cp target/debug/lib_skulk_node_sdk.dylib bindings/python/python/skulk_node_sdk/_skulk_node_sdk.so
-# Or build a distributable wheel with maturin:
-# (cd bindings/python && uv run --with maturin maturin build --release)
+cp target/debug/lib_skulk_node_sdk.dylib bindings/python/python/skulk_node_sdk/_skulk_node_sdk.so  # .so on Linux
+
+# Run the stdlib-only Python App Server example
+"$PY" examples/python-app-server/server.py
 ```
 
 ```python
@@ -110,14 +199,16 @@ async def main() -> None:
         print("OpenAI base URL:", node.local_openai_base_url)
 
         async def handle_greet(call: dict) -> dict:
-            return {"greeting": f"Hello, {call['payload']['name']}!"}
+            who = call["payload"]["name"]
+            subject = (call.get("caller_context") or {}).get("subject_id", "anonymous")
+            return {"greeting": f"Hello, {who}!", "subject": subject}
 
         await node.register_capability(
             {
                 "id": "greet",
                 "version": "1.0.0",
                 "title": "Greeter",
-                "description": "Greets a user.",
+                "description": "Greets a caller.",
                 "input_schema": {
                     "type": "object",
                     "properties": {"name": {"type": "string"}},
@@ -127,33 +218,56 @@ async def main() -> None:
             },
             handle_greet,
         )
+        await asyncio.Event().wait()
 
 asyncio.run(main())
 ```
 
 ### 4. Rust (`skulk-fabric-core` + `skulk-capability-host`)
 
-Use `FabricNode::start(NodeConfig { backend, hooks, .. })` with `InProcessCapabilityHost` (unary via `CapabilityHandler`, streaming via `StreamCapabilityHandler`), `SupervisedCapabilityHost` (`skulk.transport/1` UDS), or `CompositeCapabilityHost`.
+```bash
+cargo run -p skulk-capability-host --example streaming_node
+```
 
-## Running Tests & Lints
+See [`docs/rust-and-cli.md`](docs/rust-and-cli.md) for unary handlers, bidirectional binary streaming over `PROVIDER_DATA`, `SupervisedCapabilityHost`, and open-core hooks.
+
+---
+
+## Workspace Layout
+
+| Path | Crate / Package | Responsibility |
+| --- | --- | --- |
+| `crates/skulk-fabric-core` | `skulk-fabric-core` | libp2p + Zenoh mTLS runtime, Skulk wire types, unicast `PROVIDER_RPC` + `PROVIDER_DATA`, `InferenceClient`, `LocalOpenAiProxy`, and `hooks` |
+| `crates/skulk-capability-host` | `skulk-capability-host` | `InProcessCapabilityHost` (unary + streaming), `SupervisedCapabilityHost` (`skulk.transport/1` UDS), `CompositeCapabilityHost` |
+| `crates/skulk-capnode` | `skulk-capnode` | Standalone CLI daemon (`--echo-demo`, `--openai-proxy`, `--dev-sidecar`, `--app-id`, `--plugin-startup`) |
+| `bindings/node` | `@foxlight/skulk-node-sdk` | Node.js / TypeScript N-API binding (`embedded` & `sidecar` modes) |
+| `bindings/python` | `skulk-node-sdk` | Thin Python PyO3 wheel (`embedded` & `sidecar` modes, zero runtime deps) |
+| `examples/` | Examples | Runnable Node.js and Python App Server starters |
+| `docs/` | Documentation | Architecture, Node.js, Python, and Rust/CLI guides |
+
+---
+
+## Running the Full Test Suite
 
 ```bash
-PY=$(uv python find 3.13)
+PY=$(which python3)  # Python 3.13+
 
-# Rust lints & unit + live two-node mTLS Zenoh integration tests
+# 1. Rust clippy (zero warnings) + unit & live 2-node mTLS Zenoh tests
 PYO3_PYTHON="$PY" cargo clippy --workspace --all-targets -- -D warnings
 PYO3_PYTHON="$PY" cargo test --workspace
 
-# Node.js N-API embedded + dev-sidecar tests
+# 2. Node.js N-API tests (embedded 2-node mTLS Zenoh + live --dev-sidecar)
 cargo build -p skulk-node-napi -p skulk-capnode
-cp target/debug/libskulk_node_napi.dylib bindings/node/skulk_node_napi.node
+cp target/debug/libskulk_node_napi.dylib bindings/node/skulk_node_napi.node  # .so on Linux
 SKULK_LIBP2P_NAMESPACE="node-napi-smoke-isolated" npm --prefix bindings/node test
 
-# Python PyO3 embedded + dev-sidecar tests
+# 3. Python PyO3 tests (embedded 2-node mTLS Zenoh + live --dev-sidecar)
 PYO3_PYTHON="$PY" cargo build -p skulk-node-py --features extension-module
-cp target/debug/lib_skulk_node_sdk.dylib bindings/python/python/skulk_node_sdk/_skulk_node_sdk.so
+cp target/debug/lib_skulk_node_sdk.dylib bindings/python/python/skulk_node_sdk/_skulk_node_sdk.so  # .so on Linux
 "$PY" bindings/python/tests/test_smoke.py
 ```
+
+---
 
 ## License
 
