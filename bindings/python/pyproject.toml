@@ -9,9 +9,23 @@ description = "Thin Rust-backed Skulk Capability & App Node SDK for Python (zero
 license = { text = "MIT" }
 requires-python = ">=3.13"
 dependencies = []
+keywords = ["skulk", "foxlight", "zenoh", "capabilities", "ai-fabric", "sdk"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Rust",
+]
 
 [project.urls]
+Homepage = "https://developers.foxlight.ai/build/node-sdk/"
+Documentation = "https://developers.foxlight.ai/build/node-sdk/"
 Repository = "https://github.com/Foxlight-Foundation/skulk-node-sdk"
+Issues = "https://github.com/Foxlight-Foundation/skulk-node-sdk/issues"
 
 [tool.maturin]
 python-source = "python"

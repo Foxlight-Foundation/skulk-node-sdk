@@ -54,6 +54,11 @@ jobs:
           echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
           echo "CARGO_HOME=C:\c" >> "$GITHUB_ENV"
 
+      - name: Configure macOS deployment target
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+
       - name: Setup Rust 1.94.1
         uses: dtolnay/rust-toolchain@1.94.1
 
@@ -70,9 +75,10 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Resolve tag & version
+      - name: Resolve tag, version, and Python path
         shell: bash
         run: |
+          set -euo pipefail
           if [[ "${{ github.event_name }}" == "push" ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
@@ -90,28 +96,45 @@ jobs:
             echo "PYO3_PYTHON=$PY_BIN" >> "$GITHUB_ENV"
             echo "PY_RUN=$PY_BIN" >> "$GITHUB_ENV"
           fi
-
-      - name: Build release skulk-capnode archive
-        shell: bash
-        run: |
-          mkdir -p dist
-          cargo build --release -p skulk-capnode
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
-            ./target/release/skulk-capnode.exe --version
-            powershell -Command "Compress-Archive -Path target/release/skulk-capnode.exe,LICENSE.md,README.md -DestinationPath dist/skulk-capnode-${RELEASE_TAG}-${{ matrix.platform }}.zip"
-          else
-            ./target/release/skulk-capnode --version
-            tar -czf "dist/skulk-capnode-${RELEASE_TAG}-${{ matrix.platform }}.tar.gz" \
-              -C target/release skulk-capnode \
-              -C "$GITHUB_WORKSPACE" LICENSE.md README.md
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            NODE_VER="$(node -p "require('./bindings/node/package.json').version")"
+            PY_VER="$(sed -n 's/^version = "\(.*\)"$/\1/p' bindings/python/pyproject.toml | head -n 1)"
+            if [[ "$NODE_VER" != "$VERSION" || "$PY_VER" != "$VERSION" ]]; then
+              echo "Version mismatch: tag=$VERSION node=$NODE_VER python=$PY_VER" >&2
+              exit 1
+            fi
           fi
 
-      - name: Build release Node.js N-API platform package
+      - name: Build and smoke-test release skulk-capnode archive
         shell: bash
         run: |
-          cargo build --release -p skulk-node-napi
+          set -euo pipefail
+          mkdir -p dist
+          cargo build --release --locked -p skulk-capnode
+          rm -rf .release-smoke-capnode && mkdir -p .release-smoke-capnode
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            ARCHIVE="dist/skulk-capnode-${RELEASE_TAG}-${{ matrix.platform }}.zip"
+            powershell -Command "Compress-Archive -Force -Path target/release/skulk-capnode.exe,LICENSE.md,README.md -DestinationPath $ARCHIVE"
+            powershell -Command "Expand-Archive -Force -Path $ARCHIVE -DestinationPath .release-smoke-capnode"
+            ./.release-smoke-capnode/skulk-capnode.exe --version
+          else
+            ARCHIVE="dist/skulk-capnode-${RELEASE_TAG}-${{ matrix.platform }}.tar.gz"
+            tar -czf "$ARCHIVE" \
+              -C target/release skulk-capnode \
+              -C "$GITHUB_WORKSPACE" LICENSE.md README.md
+            tar -xzf "$ARCHIVE" -C .release-smoke-capnode
+            ./.release-smoke-capnode/skulk-capnode --version
+          fi
+          rm -rf .release-smoke-capnode
+
+      - name: Build and smoke-test Node.js N-API platform package
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT_NATIVE="$(pwd -W 2>/dev/null || pwd)"
+          cargo build --release --locked -p skulk-node-napi
           STAGE="dist/npm-${{ matrix.platform }}"
-          mkdir -p "$STAGE"
+          rm -rf "$STAGE" && mkdir -p "$STAGE"
           if [[ "${{ runner.os }}" == "macOS" ]]; then
             cp target/release/libskulk_node_napi.dylib "$STAGE/skulk_node_napi.node"
           elif [[ "${{ runner.os }}" == "Windows" ]]; then
@@ -126,6 +149,9 @@ jobs:
             "version": "${RELEASE_VERSION}",
             "description": "Prebuilt native N-API binary for @foxlight/skulk-node-sdk (${{ matrix.platform }})",
             "license": "MIT",
+            "publishConfig": {
+              "access": "public"
+            },
             "main": "skulk_node_napi.node",
             "files": ["skulk_node_napi.node", "LICENSE.md"],
             "os": ["${{ matrix.node_os }}"],
@@ -136,15 +162,93 @@ jobs:
             }
           }
           EOF
-          (cd "$STAGE" && npm pack --pack-destination ../..)
-          mv ./*.tgz dist/
+          (cd "$STAGE" && npm pack --pack-destination "$ROOT_NATIVE/dist")
           rm -rf "$STAGE"
 
-      - name: Build release Python PyO3 wheel (abi3-py313)
+          # Smoke-test loading the packed platform package via the wrapper package
+          rm -rf .release-smoke-node && mkdir -p .release-smoke-node
+          cp README.md bindings/node/README.md
+          cp LICENSE.md bindings/node/LICENSE.md
+          WRAPPER_TGZ="$(cd bindings/node && npm pack --pack-destination "$ROOT_NATIVE/.release-smoke-node" | tail -n 1 | tr -d '\r')"
+          rm -f bindings/node/README.md bindings/node/LICENSE.md
+          PLAT_TGZ_NAME="$(cd dist && ls foxlight-skulk-node-sdk-${{ matrix.platform }}-*.tgz | head -n 1)"
+          (
+            cd .release-smoke-node
+            npm init -y >/dev/null
+            npm install --no-audit --no-fund --omit=optional "./$WRAPPER_TGZ" "../dist/$PLAT_TGZ_NAME"
+            node --input-type=module -e '
+              import { descriptorRevision, SkulkNode } from "@foxlight/skulk-node-sdk";
+              const desc = {
+                id: "smoke.echo",
+                version: "1.0.0",
+                title: "Smoke Echo",
+                description: "Release artifact smoke test capability.",
+                input_schema: { type: "object" },
+                output_schema: { type: "object" },
+              };
+              const rev = descriptorRevision(desc);
+              if (!/^[0-9a-f]{16}$/.test(rev)) throw new Error("bad rev: " + rev);
+              const node = await SkulkNode.start({
+                zenohListen: ["tls/127.0.0.1:0"],
+                multicastScouting: false,
+              });
+              const regRev = await node.registerCapability(
+                desc,
+                async (req) => ({ echoed: req.payload }),
+              );
+              if (regRev !== rev) throw new Error("revision mismatch: " + regRev + " !== " + rev);
+              await node.shutdown();
+              console.log("Node release artifact smoke test passed:", rev);
+            '
+          )
+          rm -rf .release-smoke-node
+
+      - name: Build and smoke-test Python PyO3 wheel (abi3-py313)
         shell: bash
         run: |
-          "$PY_RUN" -m pip install --upgrade pip "maturin>=1.7,<2.0"
-          (cd bindings/python && "$PY_RUN" -m maturin build --release --interpreter "$PYO3_PYTHON" --out ../../dist)
+          set -euo pipefail
+          ROOT_NATIVE="$(pwd -W 2>/dev/null || pwd)"
+          "$PY_RUN" -m pip install --upgrade pip "maturin==1.13.1"
+          (cd bindings/python && "$PY_RUN" -m maturin build --release --locked --interpreter "$PYO3_PYTHON" --out "$ROOT_NATIVE/dist")
+          WHEEL_NAME="$(cd dist && ls skulk_node_sdk-*.whl | head -n 1)"
+          echo "Built wheel: dist/$WHEEL_NAME"
+
+          rm -rf .release-smoke-py
+          "$PY_RUN" -m venv .release-smoke-py
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            VENV_PY=".release-smoke-py/Scripts/python.exe"
+          else
+            VENV_PY=".release-smoke-py/bin/python"
+          fi
+          "$VENV_PY" -m pip install --no-deps --no-index "dist/$WHEEL_NAME"
+          "$VENV_PY" -c '
+          import asyncio, re
+          from skulk_node_sdk import SkulkNode, descriptor_revision
+
+          desc = {
+              "id": "smoke.echo",
+              "version": "1.0.0",
+              "title": "Smoke Echo",
+              "description": "Release artifact smoke test capability.",
+              "input_schema": {"type": "object"},
+              "output_schema": {"type": "object"},
+          }
+          rev = descriptor_revision(desc)
+          assert re.fullmatch(r"[0-9a-f]{16}", rev), f"bad rev: {rev}"
+
+          async def main():
+              node = await SkulkNode.start(
+                  zenoh_listen=["tls/127.0.0.1:0"],
+                  multicast_scouting=False,
+              )
+              reg_rev = await node.register_capability(desc, lambda req: {"echoed": req["payload"]})
+              assert reg_rev == rev, f"revision mismatch: {reg_rev} != {rev}"
+              await node.shutdown()
+
+          asyncio.run(main())
+          print("Python wheel smoke test passed:", rev)
+          '
+          rm -rf .release-smoke-py
 
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
@@ -161,14 +265,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Enable Windows long paths for git dependencies
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          git config --global core.longpaths true
-          echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
-          echo "CARGO_HOME=C:\c" >> "$GITHUB_ENV"
-
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -183,13 +279,18 @@ jobs:
       - name: Pack main @foxlight/skulk-node-sdk wrapper tarball
         shell: bash
         run: |
+          set -euo pipefail
           cp README.md bindings/node/README.md
+          cp LICENSE.md bindings/node/LICENSE.md
           (cd bindings/node && npm pack --pack-destination "$GITHUB_WORKSPACE/release-assets")
+          rm -f bindings/node/README.md bindings/node/LICENSE.md
 
       - name: Generate SHA256SUMS
         shell: bash
         run: |
+          set -euo pipefail
           cd release-assets
+          ls -la
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
