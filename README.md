@@ -95,9 +95,42 @@ Every example is tested and runnable directly from this repository:
 
 ## 60-Second Quickstarts
 
-### Prerequisites (Building from Source)
+### Install Prebuilt `v0.1.0` Releases (No Rust Required)
 
-Prebuilt npm/PyPI packages are planned for a follow-up release; today you build directly from this repository with:
+Prebuilt, CI-tested artifacts with `SHA256SUMS` are published on the [**`v0.1.0` GitHub Release**](https://github.com/Foxlight-Foundation/skulk-node-sdk/releases/tag/v0.1.0) for **macOS Apple Silicon (`darwin-arm64`)**, **Linux x86_64 (`linux-x64-gnu`)**, **Linux ARM64 (`linux-arm64-gnu`)**, and **Windows x64 (`win32-x64-msvc`)**:
+
+#### Standalone CLI (`skulk-capnode`)
+
+```bash
+# macOS Apple Silicon (swap darwin-arm64 for linux-x64-gnu or linux-arm64-gnu; Windows uses .zip)
+curl -fsSLO https://github.com/Foxlight-Foundation/skulk-node-sdk/releases/download/v0.1.0/skulk-capnode-v0.1.0-darwin-arm64.tar.gz
+curl -fsSLO https://github.com/Foxlight-Foundation/skulk-node-sdk/releases/download/v0.1.0/SHA256SUMS
+grep skulk-capnode-v0.1.0-darwin-arm64.tar.gz SHA256SUMS | shasum -a 256 -c -
+tar -xzf skulk-capnode-v0.1.0-darwin-arm64.tar.gz
+./skulk-capnode --echo-demo
+```
+
+#### Python (`skulk-node-sdk`, Python 3.13+ ABI3 wheel)
+
+```bash
+# macOS Apple Silicon (Linux: manylinux_2_34_x86_64 / manylinux_2_34_aarch64; Windows: win_amd64)
+pip install https://github.com/Foxlight-Foundation/skulk-node-sdk/releases/download/v0.1.0/skulk_node_sdk-0.1.0-cp313-abi3-macosx_11_0_arm64.whl
+```
+
+#### Node.js / TypeScript (`@foxlight/skulk-node-sdk`, Node.js 22+)
+
+```bash
+# macOS Apple Silicon (swap darwin-arm64 for linux-x64-gnu, linux-arm64-gnu, or win32-x64-msvc)
+npm install --omit=optional \
+  https://github.com/Foxlight-Foundation/skulk-node-sdk/releases/download/v0.1.0/foxlight-skulk-node-sdk-0.1.0.tgz \
+  https://github.com/Foxlight-Foundation/skulk-node-sdk/releases/download/v0.1.0/foxlight-skulk-node-sdk-darwin-arm64-0.1.0.tgz
+```
+
+---
+
+### Building from Source (or Running Repo Examples)
+
+To hack on the SDK or run the repository's example apps from source:
 - **Rust `>= 1.94`** (`rustup toolchain install 1.94.1`)
 - **Node.js `>= 22`** (for the Node.js/TypeScript binding)
 - **Python `>= 3.13`** (for the Python binding)
