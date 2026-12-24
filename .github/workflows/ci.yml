@@ -29,6 +29,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Enable Windows long paths for git dependencies
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=C:\c" >> "$GITHUB_ENV"
+
       - name: Setup Rust 1.94.1
         uses: dtolnay/rust-toolchain@1.94.1
         with:
