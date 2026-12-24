@@ -1,0 +1,191 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (dry-run upload only; does not publish a GitHub Release unless triggered by a v* tag)"
+        required: false
+        default: "v0.1.0-dryrun"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-platform:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: darwin-arm64
+            node_os: darwin
+            node_cpu: arm64
+          - runner: ubuntu-24.04
+            platform: linux-x64-gnu
+            node_os: linux
+            node_cpu: x64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64-gnu
+            node_os: linux
+            node_cpu: arm64
+          - runner: windows-latest
+            platform: win32-x64-msvc
+            node_os: win32
+            node_cpu: x64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust 1.94.1
+        uses: dtolnay/rust-toolchain@1.94.1
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Resolve tag & version
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            PY_POSIX="$(command -v python || command -v python3)"
+            echo "PYO3_PYTHON=$(cygpath -w "$PY_POSIX")" >> "$GITHUB_ENV"
+            echo "PY_RUN=$PY_POSIX" >> "$GITHUB_ENV"
+          else
+            PY_BIN="$(command -v python3)"
+            echo "PYO3_PYTHON=$PY_BIN" >> "$GITHUB_ENV"
+            echo "PY_RUN=$PY_BIN" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release skulk-capnode archive
+        shell: bash
+        run: |
+          mkdir -p dist
+          cargo build --release -p skulk-capnode
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            ./target/release/skulk-capnode.exe --version
+            powershell -Command "Compress-Archive -Path target/release/skulk-capnode.exe,LICENSE.md,README.md -DestinationPath dist/skulk-capnode-${RELEASE_TAG}-${{ matrix.platform }}.zip"
+          else
+            ./target/release/skulk-capnode --version
+            tar -czf "dist/skulk-capnode-${RELEASE_TAG}-${{ matrix.platform }}.tar.gz" \
+              -C target/release skulk-capnode \
+              -C "$GITHUB_WORKSPACE" LICENSE.md README.md
+          fi
+
+      - name: Build release Node.js N-API platform package
+        shell: bash
+        run: |
+          cargo build --release -p skulk-node-napi
+          STAGE="dist/npm-${{ matrix.platform }}"
+          mkdir -p "$STAGE"
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            cp target/release/libskulk_node_napi.dylib "$STAGE/skulk_node_napi.node"
+          elif [[ "${{ runner.os }}" == "Windows" ]]; then
+            cp target/release/skulk_node_napi.dll "$STAGE/skulk_node_napi.node"
+          else
+            cp target/release/libskulk_node_napi.so "$STAGE/skulk_node_napi.node"
+          fi
+          cp LICENSE.md "$STAGE/LICENSE.md"
+          cat > "$STAGE/package.json" <<EOF
+          {
+            "name": "@foxlight/skulk-node-sdk-${{ matrix.platform }}",
+            "version": "${RELEASE_VERSION}",
+            "description": "Prebuilt native N-API binary for @foxlight/skulk-node-sdk (${{ matrix.platform }})",
+            "license": "MIT",
+            "main": "skulk_node_napi.node",
+            "files": ["skulk_node_napi.node", "LICENSE.md"],
+            "os": ["${{ matrix.node_os }}"],
+            "cpu": ["${{ matrix.node_cpu }}"],
+            "repository": {
+              "type": "git",
+              "url": "https://github.com/Foxlight-Foundation/skulk-node-sdk.git"
+            }
+          }
+          EOF
+          (cd "$STAGE" && npm pack --pack-destination ../..)
+          mv ./*.tgz dist/
+          rm -rf "$STAGE"
+
+      - name: Build release Python PyO3 wheel (abi3-py313)
+        shell: bash
+        run: |
+          "$PY_RUN" -m pip install --upgrade pip "maturin>=1.7,<2.0"
+          (cd bindings/python && "$PY_RUN" -m maturin build --release --interpreter "$PYO3_PYTHON" --out ../../dist)
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Assemble SHA256SUMS & GitHub Release
+    needs: build-platform
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Pack main @foxlight/skulk-node-sdk wrapper tarball
+        shell: bash
+        run: |
+          cp README.md bindings/node/README.md
+          (cd bindings/node && npm pack --pack-destination "$GITHUB_WORKSPACE/release-assets")
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload assembled release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: release-assets/*
+
+      - name: Publish GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
 
     steps:
       - name: Checkout
@@ -51,13 +51,22 @@ jobs:
         id: py
         shell: bash
         run: |
-          PY_BIN="$(command -v python3)"
-          PY_LIBDIR="$("$PY_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")')"
-          echo "PYO3_PYTHON=$PY_BIN" >> "$GITHUB_ENV"
-          if [[ -n "$PY_LIBDIR" ]]; then
-            echo "LD_LIBRARY_PATH=${PY_LIBDIR}:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            PY_POSIX="$(command -v python || command -v python3)"
+            PY_BIN="$(cygpath -w "$PY_POSIX")"
+            echo "PYO3_PYTHON=$PY_BIN" >> "$GITHUB_ENV"
+            echo "PY_RUN=$PY_POSIX" >> "$GITHUB_ENV"
+            echo "Using Python: $PY_BIN ($("$PY_POSIX" --version))"
+          else
+            PY_BIN="$(command -v python3)"
+            PY_LIBDIR="$("$PY_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")')"
+            echo "PYO3_PYTHON=$PY_BIN" >> "$GITHUB_ENV"
+            echo "PY_RUN=$PY_BIN" >> "$GITHUB_ENV"
+            if [[ -n "$PY_LIBDIR" ]]; then
+              echo "LD_LIBRARY_PATH=${PY_LIBDIR}:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+            fi
+            echo "Using Python: $PY_BIN ($("$PY_BIN" --version), libdir=$PY_LIBDIR)"
           fi
-          echo "Using Python: $PY_BIN ($("$PY_BIN" --version), libdir=$PY_LIBDIR)"
 
       - name: Rust clippy (zero warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -65,31 +74,40 @@ jobs:
       - name: Rust workspace tests
         run: cargo test --workspace
 
-      - name: Build and test Node.js N-API binding (embedded + dev-sidecar)
+      - name: Build and test Node.js N-API binding (embedded + dev-sidecar + streaming)
         shell: bash
         run: |
           cargo build -p skulk-node-napi -p skulk-capnode
           if [[ "${{ runner.os }}" == "macOS" ]]; then
             cp target/debug/libskulk_node_napi.dylib bindings/node/skulk_node_napi.node
+          elif [[ "${{ runner.os }}" == "Windows" ]]; then
+            cp target/debug/skulk_node_napi.dll bindings/node/skulk_node_napi.node
           else
             cp target/debug/libskulk_node_napi.so bindings/node/skulk_node_napi.node
           fi
           SKULK_LIBP2P_NAMESPACE="ci-node-napi-isolated" npm --prefix bindings/node test
 
-      - name: Build and test Python PyO3 binding (embedded + dev-sidecar)
+      - name: Build and test Python PyO3 binding (embedded + dev-sidecar + streaming)
         shell: bash
         run: |
           cargo build -p skulk-node-py --features extension-module
           if [[ "${{ runner.os }}" == "macOS" ]]; then
             cp target/debug/lib_skulk_node_sdk.dylib bindings/python/python/skulk_node_sdk/_skulk_node_sdk.so
+          elif [[ "${{ runner.os }}" == "Windows" ]]; then
+            cp target/debug/_skulk_node_sdk.dll bindings/python/python/skulk_node_sdk/_skulk_node_sdk.pyd
           else
             cp target/debug/lib_skulk_node_sdk.so bindings/python/python/skulk_node_sdk/_skulk_node_sdk.so
           fi
-          "$PYO3_PYTHON" bindings/python/tests/test_smoke.py
+          "$PY_RUN" bindings/python/tests/test_smoke.py
 
       - name: Build release skulk-capnode binary
         shell: bash
         run: |
           cargo build --release -p skulk-capnode
-          ls -lh target/release/skulk-capnode
-          ./target/release/skulk-capnode --help > /dev/null
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            ls -lh target/release/skulk-capnode.exe
+            ./target/release/skulk-capnode.exe --help > /dev/null
+          else
+            ls -lh target/release/skulk-capnode
+            ./target/release/skulk-capnode --help > /dev/null
+          fi

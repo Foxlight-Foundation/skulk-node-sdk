@@ -123,7 +123,7 @@ See [`crates/skulk-capability-host/examples/streaming_node.rs`](../crates/skulk-
 
 ## 3. Hosting Out-of-Process `skulk.transport/1` Plugins
 
-On Unix systems, `SupervisedCapabilityHost` connects to an out-of-process plugin speaking `skulk.transport/1` over its Unix domain socket (validated by `skulk-capability-kernel`), and `CompositeCapabilityHost` merges in-process and supervised backends behind one `FabricNode`:
+`SupervisedCapabilityHost` connects to an out-of-process plugin speaking `skulk.transport/1` over Unix domain sockets (macOS/Linux) or Windows named pipes (validated by `skulk-capability-kernel`), and `CompositeCapabilityHost` merges in-process and supervised backends behind one `FabricNode`:
 
 ```rust
 use std::sync::Arc;

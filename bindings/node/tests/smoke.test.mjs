@@ -112,9 +112,10 @@ test("two embedded Node.js SkulkNodes exchange JS capability over real Zenoh mTL
 });
 
 test('mode: "sidecar" connects to a live skulk-capnode --dev-sidecar and invokes remote capabilities', async (t) => {
+  const binName = process.platform === "win32" ? "skulk-capnode.exe" : "skulk-capnode";
   const capnodeCandidates = [
-    join(repoRoot, "target/debug/skulk-capnode"),
-    join(repoRoot, "target/release/skulk-capnode"),
+    join(repoRoot, "target/debug", binName),
+    join(repoRoot, "target/release", binName),
   ];
   const capnodeBin = capnodeCandidates.find((p) => existsSync(p));
   if (!capnodeBin) {
@@ -219,7 +220,7 @@ test('mode: "sidecar" connects to a live skulk-capnode --dev-sidecar and invokes
     await sidecarClient.shutdown();
   } finally {
     if (sidecarProc && !sidecarProc.killed) {
-      sidecarProc.kill("SIGINT");
+      sidecarProc.kill(process.platform === "win32" ? undefined : "SIGINT");
       await new Promise((r) => sidecarProc.once("exit", r));
     }
     await provider.shutdown();

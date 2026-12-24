@@ -7,6 +7,4 @@ pub use host::{
     CapabilityHandler, HostError, InProcessCapabilityHost, StreamCapabilityHandler,
     StreamResponder,
 };
-pub use supervised::CompositeCapabilityHost;
-#[cfg(unix)]
-pub use supervised::SupervisedCapabilityHost;
+pub use supervised::{CompositeCapabilityHost, SupervisedCapabilityHost};

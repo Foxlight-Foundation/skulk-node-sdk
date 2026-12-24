@@ -6,6 +6,24 @@ import { dirname, join } from "node:path";
 const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+function platformPackageName() {
+  const key = `${process.platform}-${process.arch}`;
+  switch (key) {
+    case "darwin-arm64":
+      return "@foxlight/skulk-node-sdk-darwin-arm64";
+    case "darwin-x64":
+      return "@foxlight/skulk-node-sdk-darwin-x64";
+    case "linux-x64":
+      return "@foxlight/skulk-node-sdk-linux-x64-gnu";
+    case "linux-arm64":
+      return "@foxlight/skulk-node-sdk-linux-arm64-gnu";
+    case "win32-x64":
+      return "@foxlight/skulk-node-sdk-win32-x64-msvc";
+    default:
+      return null;
+  }
+}
+
 function loadNativeAddon() {
   const candidates = [
     process.env.SKULK_NODE_NAPI_PATH,
@@ -16,9 +34,18 @@ function loadNativeAddon() {
       return require(path);
     }
   }
+  const pkg = platformPackageName();
+  if (pkg) {
+    try {
+      return require(pkg);
+    } catch {
+      // Fall through to build instructions below.
+    }
+  }
   throw new Error(
-    "Native skulk_node_napi.node addon not found. Build with `cargo build -p skulk-node-napi` " +
-      "and copy target/{debug,release}/libskulk_node_napi.{dylib,so} to bindings/node/skulk_node_napi.node."
+    "Native skulk_node_napi.node addon not found. Install the platform package " +
+      `(${pkg ?? `${process.platform}-${process.arch}`}) or build from source with ` +
+      "`cargo build -p skulk-node-napi` and copy the compiled cdylib to bindings/node/skulk_node_napi.node."
   );
 }
 

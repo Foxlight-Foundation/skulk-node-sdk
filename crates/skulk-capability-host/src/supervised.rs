@@ -20,7 +20,6 @@ use skulk_fabric_core::{
 };
 use tokio::sync::{Mutex, RwLock};
 
-#[cfg(unix)]
 use skulk_capability_kernel::transport::{Channel, Control, PROFILE, profile_digest};
 
 /// Composes multiple [`CapabilityRpcBackend`] instances (in-process + out-of-process)
@@ -147,13 +146,13 @@ impl CapabilityRpcBackend for CompositeCapabilityHost {
     }
 }
 
-/// Out-of-process capability package host speaking `skulk.transport/1` over Unix sockets.
+/// Out-of-process capability package host speaking `skulk.transport/1` over
+/// Unix domain sockets (macOS/Linux) or Windows named pipes via `skulk-capability-kernel`.
 ///
 /// Enforces the single-pending-root-invocation rule of `skulk.transport/1` via
 /// an async mutex on the underlying [`Channel`], translating Skulk fabric
 /// [`CapabilityCall`]s into validated protocol-five `invoke` controls and
 /// mapping `result` controls back into [`CapabilityResult`]s.
-#[cfg(unix)]
 pub struct SupervisedCapabilityHost {
     channel: Mutex<Channel>,
     descriptors: Vec<CapabilityDescriptor>,
@@ -162,7 +161,6 @@ pub struct SupervisedCapabilityHost {
     handled_ids: HashSet<String>,
 }
 
-#[cfg(unix)]
 impl SupervisedCapabilityHost {
     /// Wrap an already-connected `skulk.transport/1` [`Channel`] with its admitted
     /// capability descriptors and their 64-hex native descriptor digests.
@@ -226,7 +224,6 @@ impl SupervisedCapabilityHost {
     }
 }
 
-#[cfg(unix)]
 #[async_trait]
 impl CapabilityRpcBackend for SupervisedCapabilityHost {
     async fn descriptors(&self) -> Vec<CapabilityDescriptor> {

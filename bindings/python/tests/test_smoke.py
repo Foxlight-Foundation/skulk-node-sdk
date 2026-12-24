@@ -117,8 +117,9 @@ async def test_embedded_two_nodes() -> None:
 
 
 async def test_sidecar_mode() -> None:
+    bin_name = "skulk-capnode.exe" if sys.platform == "win32" else "skulk-capnode"
     capnode = next(
-        (p for p in [ROOT / "target/debug/skulk-capnode", ROOT / "target/release/skulk-capnode"] if p.exists()),
+        (p for p in [ROOT / "target/debug" / bin_name, ROOT / "target/release" / bin_name] if p.exists()),
         None,
     )
     assert capnode is not None, "skulk-capnode binary not built"
@@ -210,7 +211,10 @@ async def test_sidecar_mode() -> None:
                 assert res["ok"] is True, res
                 assert res["result"] == {"pong": "pong:uvicorn-reload"}
         finally:
-            proc.send_signal(signal.SIGINT)
+            if sys.platform == "win32":
+                proc.terminate()
+            else:
+                proc.send_signal(signal.SIGINT)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

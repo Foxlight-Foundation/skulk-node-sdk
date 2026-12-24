@@ -19,10 +19,8 @@ use clap::Parser;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use skulk_capability_host::{
-    CapabilityHandler, CompositeCapabilityHost, InProcessCapabilityHost,
+    CapabilityHandler, CompositeCapabilityHost, InProcessCapabilityHost, SupervisedCapabilityHost,
 };
-#[cfg(unix)]
-use skulk_capability_host::SupervisedCapabilityHost;
 use skulk_fabric_core::{
     CapabilityCall, CapabilityDescriptor, CapabilityNodeAction, CapabilityNodeSummary,
     CapabilityNodeSurface, CapabilityRpcBackend, DirectLanTransport, FabricNode, NodeConfig,
@@ -111,14 +109,12 @@ struct Cli {
     plugin_startups: Vec<PathBuf>,
 }
 
-#[cfg(unix)]
 #[derive(Debug, Deserialize)]
 struct PluginDescriptorEntry {
     descriptor: CapabilityDescriptor,
     native_descriptor_revision: String,
 }
 
-#[cfg(unix)]
 #[derive(Debug, Deserialize)]
 struct PluginStartupBundle {
     startup: Value,
@@ -127,7 +123,6 @@ struct PluginStartupBundle {
     connect_timeout_seconds: f64,
 }
 
-#[cfg(unix)]
 fn default_connect_timeout() -> f64 {
     10.0
 }
@@ -280,9 +275,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut backends: Vec<Arc<dyn CapabilityRpcBackend>> = vec![Arc::clone(&in_process) as Arc<dyn CapabilityRpcBackend>];
 
-    #[cfg(unix)]
     let mut supervised_hosts: Vec<Arc<SupervisedCapabilityHost>> = Vec::new();
-    #[cfg(unix)]
     for path in &cli.plugin_startups {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("failed to read --plugin-startup {}: {e}", path.display()))?;
@@ -314,10 +307,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         backends.push(Arc::clone(&supervised) as Arc<dyn CapabilityRpcBackend>);
         supervised_hosts.push(supervised);
-    }
-    #[cfg(not(unix))]
-    if !cli.plugin_startups.is_empty() {
-        return Err("--plugin-startup over Unix domain sockets requires a Unix host".into());
     }
 
     let composite_host = Arc::new(CompositeCapabilityHost::new(backends));
@@ -433,7 +422,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(proxy) = openai_proxy {
         proxy.shutdown();
     }
-    #[cfg(unix)]
     for supervised in supervised_hosts {
         if let Err(err) = supervised.shutdown_child().await {
             warn!(error = %err, "failed to cleanly shut down supervised plugin");
