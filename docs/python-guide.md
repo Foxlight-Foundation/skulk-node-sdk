@@ -170,12 +170,18 @@ Or use the built-in zero-dependency helpers:
 ## 5. Calling Remote Capabilities
 
 ```python
+from skulk_node_sdk import descriptor_revision
+
 descs = await node.describe_peer(target_node_id)
+echo_desc = next((d for d in descs if d["id"] == "echo" and d["version"] == "1.0.0"), None)
+if echo_desc is None:
+    raise RuntimeError("peer does not expose echo@1.0.0")
+
 res = await node.call_capability(
     target_node=target_node_id,
     capability_id="echo",
     version="1.0.0",
-    descriptor_revision=rev,
+    descriptor_revision=descriptor_revision(echo_desc),
     payload={"text": "hello"},
     timeout_seconds=15.0,
     caller_context={"app_id": "acme.py-agent", "subject_id": "user-7"},

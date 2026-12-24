@@ -138,6 +138,8 @@ export class CapabilityStreamContext {
   sendChunk(chunk?: StreamChunkInput): Promise<void>;
 }
 
+export function descriptorRevision(descriptor: CapabilityDescriptor): string;
+
 export class SkulkNode {
   static start(options?: SkulkNodeStartOptions): Promise<SkulkNode>;
   nodeId(): string;

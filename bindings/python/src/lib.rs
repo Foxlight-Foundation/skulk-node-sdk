@@ -20,6 +20,7 @@ use skulk_fabric_core::{
     CapabilityNodeSummary, CapabilityNodeSurface, CapabilityStreamFrame, CapabilityStreamInput,
     DirectLanTransport, FabricNode, InlineMediaAttachment, LocalOpenAiProxy, MediaAttachment,
     NodeConfig, NodeHooks, PskTrustProvider, ScopedCallerContext, StreamCancelFn,
+    descriptor_revision as core_descriptor_revision,
 };
 use tokio::sync::{Mutex, mpsc};
 
@@ -729,6 +730,12 @@ impl NativeSkulkNode {
     }
 }
 
+#[pyfunction]
+fn descriptor_revision_json(descriptor_json: String) -> PyResult<String> {
+    let desc: CapabilityDescriptor = serde_json::from_str(&descriptor_json).map_err(value_err)?;
+    core_descriptor_revision(&desc).map_err(value_err)
+}
+
 #[pymodule]
 fn _skulk_node_sdk(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
@@ -737,6 +744,7 @@ fn _skulk_node_sdk(module: &Bound<'_, PyModule>) -> PyResult<()> {
         .enable_all()
         .thread_name("skulk-node-sdk-py");
     pyo3_async_runtimes::tokio::init(builder);
+    module.add_function(wrap_pyfunction!(descriptor_revision_json, module)?)?;
     module.add_class::<NativeSkulkNode>()?;
     module.add_class::<NativeStreamSession>()?;
     module.add_class::<NativeStreamContext>()?;

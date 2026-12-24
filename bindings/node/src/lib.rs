@@ -19,6 +19,7 @@ use skulk_fabric_core::{
     CapabilityNodeSummary, CapabilityNodeSurface, CapabilityStreamFrame, CapabilityStreamInput,
     DirectLanTransport, FabricNode, InlineMediaAttachment, LocalOpenAiProxy, MediaAttachment,
     NodeConfig, NodeHooks, PskTrustProvider, ScopedCallerContext, StreamCancelFn,
+    descriptor_revision as core_descriptor_revision,
 };
 use tokio::sync::{Mutex, mpsc};
 
@@ -805,6 +806,13 @@ impl NativeSkulkNode {
             .await
             .map_err(err)
     }
+}
+
+/// Compute the canonical 16-hex `descriptor_revision` digest for a `CapabilityDescriptor` JSON string.
+#[napi]
+pub fn descriptor_revision_json(descriptor_json: String) -> Result<String> {
+    let desc: CapabilityDescriptor = serde_json::from_str(&descriptor_json).map_err(err)?;
+    core_descriptor_revision(&desc).map_err(err)
 }
 
 /// Keep `ThreadsafeFunctionCallMode` referenced for future streaming callback emitters.

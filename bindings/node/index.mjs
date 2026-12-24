@@ -199,6 +199,15 @@ export class CapabilityStreamContext {
 }
 
 /**
+ * Compute the canonical 16-hex `descriptor_revision` for a `CapabilityDescriptor`
+ * (for example, a descriptor returned by `node.describePeer(...)`).
+ */
+export function descriptorRevision(descriptor) {
+  const { descriptorRevisionJson } = loadNativeAddon();
+  return descriptorRevisionJson(JSON.stringify(descriptor));
+}
+
+/**
  * First-class Skulk Capability & App Node for Node.js / TypeScript servers.
  *
  * Supports:

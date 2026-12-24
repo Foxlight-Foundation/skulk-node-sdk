@@ -14,7 +14,14 @@ import json
 import urllib.request
 from typing import Any, AsyncIterator, Awaitable, Callable, Literal
 
-__all__ = ["CapabilityStream", "CapabilityStreamContext", "SkulkNode"]
+__all__ = ["CapabilityStream", "CapabilityStreamContext", "SkulkNode", "descriptor_revision"]
+
+
+def descriptor_revision(descriptor: dict[str, Any]) -> str:
+    """Compute the canonical 16-hex ``descriptor_revision`` for a capability descriptor."""
+    from . import _skulk_node_sdk
+
+    return str(_skulk_node_sdk.descriptor_revision_json(json.dumps(descriptor)))
 
 CapabilityHandlerFn = Callable[[dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]]
 StreamHandlerFn = Callable[

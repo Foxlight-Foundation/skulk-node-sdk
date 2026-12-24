@@ -1,5 +1,7 @@
 from typing import Awaitable, Callable
 
+def descriptor_revision_json(descriptor_json: str) -> str: ...
+
 class NativeStreamSession:
     @property
     def open_result_json(self) -> str: ...

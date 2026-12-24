@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SkulkNode } from "../index.mjs";
+import { SkulkNode, descriptorRevision } from "../index.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../../..");
@@ -75,6 +75,7 @@ test("two embedded Node.js SkulkNodes exchange JS capability over real Zenoh mTL
       const descriptors = await caller.describePeer(provider.nodeId());
       assert.equal(descriptors.length, 1);
       assert.equal(descriptors[0].id, "greet");
+      assert.equal(descriptorRevision(descriptors[0]), rev);
 
       const result = await caller.callCapability({
         targetNode: provider.nodeId(),

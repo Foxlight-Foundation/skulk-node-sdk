@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
-from skulk_node_sdk import SkulkNode  # noqa: E402
+from skulk_node_sdk import SkulkNode, descriptor_revision  # noqa: E402
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -87,6 +87,7 @@ async def test_embedded_two_nodes() -> None:
             descs = await caller.describe_peer(provider.node_id)
             assert len(descs) == 1
             assert descs[0]["id"] == "greet"
+            assert descriptor_revision(descs[0]) == rev
 
             res = await caller.call_capability(
                 target_node=provider.node_id,

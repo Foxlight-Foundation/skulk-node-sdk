@@ -154,19 +154,23 @@ You can also call `await node.listModels()`, `await node.chatCompletions(body)`,
 ## 6. Discovering & Calling Remote Capabilities
 
 ```ts
+import { descriptorRevision } from "@foxlight/skulk-node-sdk";
+
 const peers = await node.peers();
 const provider = peers.find((p) => p.supportsProviderRpc && p.capabilities.includes("echo"));
 
 if (provider) {
   const descriptors = await node.describePeer(provider.nodeId);
   const echoDesc = descriptors.find((d) => d.id === "echo" && d.version === "1.0.0");
+  if (!echoDesc) {
+    throw new Error("peer does not expose echo@1.0.0");
+  }
 
-  // Compute or obtain the descriptor revision from the descriptor
   const result = await node.callCapability({
     targetNode: provider.nodeId,
     capabilityId: "echo",
     version: "1.0.0",
-    descriptorRevision: "...",
+    descriptorRevision: descriptorRevision(echoDesc),
     payload: { text: "hello from Node.js" },
     timeoutSeconds: 10,
     callerContext: {
