@@ -111,21 +111,21 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           cargo build --release --locked -p skulk-capnode
-          rm -rf .release-smoke-capnode && mkdir -p .release-smoke-capnode
+          rm -rf release-smoke-capnode && mkdir -p release-smoke-capnode
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             ARCHIVE="dist/skulk-capnode-${RELEASE_TAG}-${{ matrix.platform }}.zip"
             powershell -Command "Compress-Archive -Force -Path target/release/skulk-capnode.exe,LICENSE.md,README.md -DestinationPath $ARCHIVE"
-            powershell -Command "Expand-Archive -Force -Path $ARCHIVE -DestinationPath .release-smoke-capnode"
-            ./.release-smoke-capnode/skulk-capnode.exe --version
+            powershell -Command "Expand-Archive -Force -Path $ARCHIVE -DestinationPath release-smoke-capnode"
+            ./release-smoke-capnode/skulk-capnode.exe --version
           else
             ARCHIVE="dist/skulk-capnode-${RELEASE_TAG}-${{ matrix.platform }}.tar.gz"
             tar -czf "$ARCHIVE" \
               -C target/release skulk-capnode \
               -C "$GITHUB_WORKSPACE" LICENSE.md README.md
-            tar -xzf "$ARCHIVE" -C .release-smoke-capnode
-            ./.release-smoke-capnode/skulk-capnode --version
+            tar -xzf "$ARCHIVE" -C release-smoke-capnode
+            ./release-smoke-capnode/skulk-capnode --version
           fi
-          rm -rf .release-smoke-capnode
+          rm -rf release-smoke-capnode
 
       - name: Build and smoke-test Node.js N-API platform package
         shell: bash
@@ -166,14 +166,14 @@ jobs:
           rm -rf "$STAGE"
 
           # Smoke-test loading the packed platform package via the wrapper package
-          rm -rf .release-smoke-node && mkdir -p .release-smoke-node
+          rm -rf release-smoke-node && mkdir -p release-smoke-node
           cp README.md bindings/node/README.md
           cp LICENSE.md bindings/node/LICENSE.md
-          WRAPPER_TGZ="$(cd bindings/node && npm pack --pack-destination "$ROOT_NATIVE/.release-smoke-node" | tail -n 1 | tr -d '\r')"
+          WRAPPER_TGZ="$(cd bindings/node && npm pack --pack-destination "$ROOT_NATIVE/release-smoke-node" | tail -n 1 | tr -d '\r')"
           rm -f bindings/node/README.md bindings/node/LICENSE.md
           PLAT_TGZ_NAME="$(cd dist && ls foxlight-skulk-node-sdk-${{ matrix.platform }}-*.tgz | head -n 1)"
           (
-            cd .release-smoke-node
+            cd release-smoke-node
             npm init -y >/dev/null
             npm install --no-audit --no-fund --omit=optional "./$WRAPPER_TGZ" "../dist/$PLAT_TGZ_NAME"
             node --input-type=module -e '
@@ -201,7 +201,7 @@ jobs:
               console.log("Node release artifact smoke test passed:", rev);
             '
           )
-          rm -rf .release-smoke-node
+          rm -rf release-smoke-node
 
       - name: Build and smoke-test Python PyO3 wheel (abi3-py313)
         shell: bash
@@ -213,12 +213,12 @@ jobs:
           WHEEL_NAME="$(cd dist && ls skulk_node_sdk-*.whl | head -n 1)"
           echo "Built wheel: dist/$WHEEL_NAME"
 
-          rm -rf .release-smoke-py
-          "$PY_RUN" -m venv .release-smoke-py
+          rm -rf release-smoke-py
+          "$PY_RUN" -m venv release-smoke-py
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            VENV_PY=".release-smoke-py/Scripts/python.exe"
+            VENV_PY="release-smoke-py/Scripts/python.exe"
           else
-            VENV_PY=".release-smoke-py/bin/python"
+            VENV_PY="release-smoke-py/bin/python"
           fi
           "$VENV_PY" -m pip install --no-deps --no-index "dist/$WHEEL_NAME"
           "$VENV_PY" -c '
@@ -248,7 +248,7 @@ jobs:
           asyncio.run(main())
           print("Python wheel smoke test passed:", rev)
           '
-          rm -rf .release-smoke-py
+          rm -rf release-smoke-py
 
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
