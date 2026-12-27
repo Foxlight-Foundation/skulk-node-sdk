@@ -299,9 +299,10 @@ impl FabricNode {
             let local_id = node_id.clone();
             let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_INBOUND_RPCS));
             tasks.push(tokio::spawn(async move {
-                while let Some((key, bytes)) = zenoh_ref.recv().await {
+                while let Some((key, zbytes)) = zenoh_ref.recv().await {
+                    let bytes = zbytes.to_bytes();
                     if key.contains(PROVIDER_DATA_TOPIC) {
-                        match decode_provider_stream_packet(&bytes) {
+                        match decode_provider_stream_packet(bytes.as_ref()) {
                             Ok(pkt) if pkt.owner_node == local_id => {
                                 hub_ref.deliver(pkt.frame).await;
                             }
@@ -313,7 +314,7 @@ impl FabricNode {
                         continue;
                     }
 
-                    let packet = match decode_provider_rpc_packet(&bytes) {
+                    let packet = match decode_provider_rpc_packet(bytes.as_ref()) {
                         Ok(pkt) => pkt,
                         Err(err) => {
                             debug!(error = %err, "ignoring malformed PROVIDER_RPC packet");

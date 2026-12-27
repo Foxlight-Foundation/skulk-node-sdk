@@ -1,6 +1,6 @@
 {
   "name": "@foxlight/skulk-node-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Embeddable Skulk Capability & App Node SDK for Node.js and TypeScript (N-API + dev sidecar)",
   "license": "MIT",
   "homepage": "https://developers.foxlight.ai/build/node-sdk/",
@@ -29,9 +29,9 @@
     "LICENSE.md"
   ],
   "optionalDependencies": {
-    "@foxlight/skulk-node-sdk-darwin-arm64": "0.1.0",
-    "@foxlight/skulk-node-sdk-linux-x64-gnu": "0.1.0",
-    "@foxlight/skulk-node-sdk-linux-arm64-gnu": "0.1.0",
-    "@foxlight/skulk-node-sdk-win32-x64-msvc": "0.1.0"
+    "@foxlight/skulk-node-sdk-darwin-arm64": "0.1.1",
+    "@foxlight/skulk-node-sdk-linux-x64-gnu": "0.1.1",
+    "@foxlight/skulk-node-sdk-linux-arm64-gnu": "0.1.1",
+    "@foxlight/skulk-node-sdk-win32-x64-msvc": "0.1.1"
   }
 }

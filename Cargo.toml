@@ -9,14 +9,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/Foxlight-Foundation/skulk-node-sdk"
 
 [workspace.dependencies]
-networking = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "15cd2751abb3b58f992ffeff8ac8eae9b966c78e" }
+networking = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "8c68bc4c505b3edc363d4ad2499ee16978d519a5" }
 skulk-capability-kernel = { git = "https://github.com/Foxlight-Foundation/skulk-capability-sdk.git", rev = "babecd499ad48d7b6b859f8f0ef2a5677b172595" }
 
 async-trait = "0.1"
@@ -52,5 +52,5 @@ unsafe_code = "forbid"
 all = "warn"
 
 [patch.crates-io]
-libp2p-gossipsub = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "15cd2751abb3b58f992ffeff8ac8eae9b966c78e" }
-zenoh-link-tls = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "15cd2751abb3b58f992ffeff8ac8eae9b966c78e" }
+libp2p-gossipsub = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "8c68bc4c505b3edc363d4ad2499ee16978d519a5" }
+zenoh-link-tls = { git = "https://github.com/Foxlight-Foundation/Skulk.git", rev = "8c68bc4c505b3edc363d4ad2499ee16978d519a5" }
