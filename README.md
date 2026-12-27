@@ -101,6 +101,15 @@ Prebuilt, CI-tested artifacts with `SHA256SUMS` are published on the [**`v0.1.1`
 
 #### Standalone CLI (`skulk-capnode`)
 
+**macOS & Linux via Homebrew:**
+
+```bash
+brew install Foxlight-Foundation/skulk/skulk-capnode
+skulk-capnode --echo-demo
+```
+
+**Direct archive download (macOS, Linux, or Windows):**
+
 ```bash
 # macOS Apple Silicon (swap darwin-arm64 for linux-x64-gnu or linux-arm64-gnu; Windows uses .zip)
 curl -fsSLO https://github.com/Foxlight-Foundation/skulk-node-sdk/releases/download/v0.1.1/skulk-capnode-v0.1.1-darwin-arm64.tar.gz
