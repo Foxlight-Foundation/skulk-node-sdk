@@ -30,6 +30,17 @@ Choose the right Foxlight tool for what you are building:
 
 ---
 
+## Post-quantum security
+
+Skulk is adding post-quantum key exchange and signatures, with a target of
+mid-February 2027. This SDK runs Skulk's own network code, so update to the
+SDK release that matches the new Skulk version. Your node gets the new key
+exchange only through that update, and it may need it to join a cluster after
+the February change to cluster connections. See the
+[developer guide](https://developers.foxlight.ai/post-quantum/).
+
+---
+
 ## Architecture at a Glance
 
 ```text
